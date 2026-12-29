@@ -1,0 +1,8 @@
+{
+  "name": "Sistema de Gestión de Acciones de Mejora",
+  "description": "Sistema empresarial para la gestión, flujo de aprobación, firma electrónica, actividades, verificación y formato documental oficial de Acciones de Mejora.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
