@@ -1,0 +1,39 @@
+import type {
+  ActionTypeConfig,
+  AuditRecord,
+  CatalogItem,
+  FolioConfig,
+  ImprovementAction,
+  SystemNotification,
+  SystemRole,
+  User,
+} from './index';
+
+export interface DocumentInfo {
+  documentCode: string;
+  documentRevision: string;
+  institutionName: string;
+  title: string;
+}
+
+/** Conjunto completo de datos del sistema. */
+export interface Dataset {
+  actions: ImprovementAction[];
+  users: User[];
+  roles: SystemRole[];
+  processes: CatalogItem[];
+  areas: CatalogItem[];
+  sites: CatalogItem[];
+  benefitTypes: CatalogItem[];
+  actionTypes: ActionTypeConfig[];
+  folioConfig: FolioConfig;
+  documentInfo: DocumentInfo;
+  auditLogs: AuditRecord[];
+  notifications: SystemNotification[];
+}
+
+/** Lo que entrega el servidor al abrir la aplicación. */
+export interface SystemState extends Dataset {
+  /** Versión de cada acción, para detectar ediciones simultáneas. */
+  versions: Record<string, number>;
+}

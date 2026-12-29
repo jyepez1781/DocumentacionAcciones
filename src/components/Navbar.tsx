@@ -49,14 +49,18 @@ export const Navbar: React.FC<NavbarProps> = ({
     setIsUserMenuOpen(false);
   };
 
-  const handleResetData = () => {
+  const handleResetData = async () => {
     if (
       window.confirm(
-        '¿Desea restablecer todos los datos del sistema al formato oficial original de Carso?'
+        '¿Desea borrar todos los datos de la base, para todos los usuarios, y volver a los datos de demostración?'
       )
     ) {
-      db.resetToSeed();
-      window.location.reload();
+      try {
+        await db.resetToSeed();
+        window.location.reload();
+      } catch (err: any) {
+        window.alert(err?.message || 'No se pudieron restablecer los datos.');
+      }
     }
   };
 

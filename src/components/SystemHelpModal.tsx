@@ -49,7 +49,7 @@ export const SystemHelpModal: React.FC<SystemHelpModalProps> = ({ isOpen, onClos
               <li><strong>Capa de Presentación:</strong> SPA responsive construida con React 19, TypeScript y Tailwind CSS. Cumple con la regla de 60-30-10 de diseño y el Top Bar Contract.</li>
               <li><strong>Capa de Lógica de Negocio y Flujo:</strong> Motor de estados de 15 etapas que evalúa reglas de negocio, segregación de funciones e inmutabilidad posterior a firmas.</li>
               <li><strong>Capa Criptográfica y Firma Electrónica:</strong> Generación de firmas digitales internas con hashes SHA-256 inmutables, sellado de tiempo y código QR de validación en FirmaEC/SGAD.</li>
-              <li><strong>Capa de Persistencia y Auditoría:</strong> Motor de base de datos local persistente con historial inmutable de auditoría, secuencias atómicas de folio y catálogos desacoplados.</li>
+              <li><strong>Capa de Persistencia y Auditoría:</strong> Base de datos MySQL compartida entre usuarios, con historial inmutable de auditoría, secuencias atómicas de folio y catálogos desacoplados.</li>
             </ul>
           </section>
 

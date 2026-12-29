@@ -104,6 +104,7 @@ export const ActionForm: React.FC<ActionFormProps> = ({
   const [newBenUnit, setNewBenUnit] = useState('');
 
   const [error, setError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
 
   const handleAddTag = () => {
     if (!tagInput.trim()) return;
@@ -141,7 +142,8 @@ export const ActionForm: React.FC<ActionFormProps> = ({
     setBenefitItems(benefitItems.filter((b) => b.id !== id));
   };
 
-  const handleSubmit = (sendToReview: boolean) => {
+  const handleSubmit = async (sendToReview: boolean) => {
+    if (isSaving) return;
     setError(null);
     if (!title.trim()) {
       setError('El título de la acción de mejora es obligatorio.');
@@ -159,7 +161,16 @@ export const ActionForm: React.FC<ActionFormProps> = ({
     // Generate atomic next folio per action type & area: [PAÍS]-[ÁREA]-[TIPO]-[AÑO]-[SECUENCIAL]
     const areaCode = (selectedArea || 'SI').trim().toUpperCase();
     const countryCode = (selectedCountry || folioConfig.countryCode || 'ECU').trim().toUpperCase();
-    const folio = db.generateNextFolio(countryCode, areaCode, selectedTypeMeta.id);
+    let folio: string;
+    setIsSaving(true);
+    try {
+      folio = await db.generateNextFolio(countryCode, areaCode, selectedTypeMeta.id);
+    } catch (err: any) {
+      setError(err?.message || 'No se pudo reservar el folio.');
+      return;
+    } finally {
+      setIsSaving(false);
+    }
 
     const newAction: ImprovementAction = {
       id: `action-${folio.toLowerCase()}`,

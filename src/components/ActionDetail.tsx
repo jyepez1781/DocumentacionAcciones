@@ -472,7 +472,9 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
 
   // Complementary action creation
   const handleCreateComplementaryAction = () => {
-    const nextFolio = `${action.folio}-C1`;
+    let consecutive = 1;
+    while (db.getActionById(`${action.folio}-C${consecutive}`)) consecutive++;
+    const nextFolio = `${action.folio}-C${consecutive}`;
     const complementary: ImprovementAction = {
       ...action,
       id: `action-${nextFolio.toLowerCase()}`,
