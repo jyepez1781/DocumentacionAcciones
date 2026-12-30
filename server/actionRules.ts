@@ -103,6 +103,7 @@ function applyContent(ctx: RuleContext, next: ImprovementAction, incoming: Impro
     }
     content.customData.auditado = auditee!.name;
   }
+  if (typeof content.process !== 'string' || !content.process.trim()) invalid('Indique el proceso relacionado con la acción.');
   next.title = content.title;
   next.process = content.process;
   next.site = content.site;

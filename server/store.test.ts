@@ -71,7 +71,7 @@ after(async () => {
 
 test('los datos iniciales se recuperan idénticos', async () => {
   const expected = plain(initialDataset());
-  const { versions, ...actual } = await state();
+  const { versions, processes, ...actual } = await state();
   assert.equal(Object.keys(versions).length, expected.actions.length);
   // La lectura siempre incluye estas listas, aunque el original las omitiera vacías.
   for (const action of expected.actions) {
@@ -412,10 +412,10 @@ test('cada usuario recibe solo lo que puede ver, sin contraseñas ni PIN', async
 });
 
 test('catálogos, usuarios y roles exigen su permiso', async () => {
-  const { processes, users, roles } = await state();
+  const { sites, users, roles } = await state();
   const status = async (who: string, path: string, body: unknown) => (await callAs(who, 'PUT', path, body)).status;
-  assert.equal(await status('carlos', `/processes/${processes[0].id}`, processes[0]), 403);
-  assert.equal(await status('ruth', `/processes/${processes[0].id}`, processes[0]), 200);
+  assert.equal(await status('carlos', `/sites/${sites[0].id}`, sites[0]), 403);
+  assert.equal(await status('ruth', `/sites/${sites[0].id}`, sites[0]), 200);
   // Nadie puede darse un rol a sí mismo.
   const ruth = users.find((u) => u.id === 'user-ruth')!;
   assert.equal(await status('ruth', '/users/user-ruth', { ...ruth, roles: ['admin'] }), 403);
@@ -425,6 +425,32 @@ test('catálogos, usuarios y roles exigen su permiso', async () => {
   const admin = users.find((u) => u.id === 'user-admin')!;
   assert.equal(await status('admin', '/users/user-admin', { ...admin, isActive: false }), 409);
   assert.equal(await status('admin', '/users/user-ruth', { ...ruth, email: 'ANA.gomez@carso.com' }), 409);
+});
+
+test('cada persona crea y ve solo sus procesos, y las acciones conservan el nombre', async () => {
+  const own = async (who: string) => (await callAs(who, 'GET', '/state')).body.processes as any[];
+  const create = (who: string, id: string, name: unknown) => callAs(who, 'POST', '/processes', { id, name, userId: 'user-ruth' });
+  // Al cargar los datos, cada autor recibe los procesos de sus acciones.
+  const used = new Set(initialDataset().actions.filter((a) => a.createdByUserId === 'user-ruth')
+    .flatMap((a) => [a.process, ...a.section1.relatedProcesses]));
+  assert.ok(used.size > 0);
+  assert.deepEqual(new Set((await own('ruth')).map((p) => p.name)), used);
+  assert.deepEqual(await own('luisa'), []);
+
+  assert.equal((await create('luisa', 'p-1', ' Compras locales ')).status, 200);
+  assert.deepEqual((await own('luisa')).at(-1), { id: 'p-1', userId: 'user-luisa', name: 'Compras locales' });
+  assert.ok((await own('ruth')).every((p) => p.userId === 'user-ruth' && p.id !== 'p-1'));
+  assert.equal((await create('luisa', 'p-2', 'COMPRAS LOCALES')).status, 409);
+  assert.equal((await create('luisa', 'p-2', ' ')).status, 400);
+  assert.equal((await create('luisa', 'p-2', { a: 1 })).status, 400);
+  assert.equal((await create('ruth', 'p-3', 'Compras locales')).status, 200); // otra persona puede repetir el nombre
+  assert.equal((await create('jorge', 'p-4', 'Sin permiso')).status, 403);
+
+  assert.equal((await callAs('ruth', 'DELETE', '/processes/p-1')).status, 404);
+  const before = (await state()).actions;
+  for (const p of await own('luisa')) assert.equal((await callAs('luisa', 'DELETE', `/processes/${p.id}`)).status, 200);
+  assert.deepEqual(await own('luisa'), []);
+  assert.deepEqual((await state()).actions, before);
 });
 
 test('flujo completo: cada paso solo lo hace quien corresponde', async () => {
@@ -438,6 +464,7 @@ test('flujo completo: cada paso solo lo hace quien corresponde', async () => {
   const create = (who: string, action: object) =>
     callAs(who, 'PUT', `/actions/${(action as any).id}`, { action, baseVersion: null, summary: 'nueva' });
   assert.equal((await create('jorge', draft)).status, 403);
+  assert.equal((await create('luisa', { ...draft, process: ' ' })).status, 400);
   assert.equal((await create('luisa', { ...draft, folio: 'ECU-CO-AM-26-999' })).status, 400);
   const created = await create('luisa', draft);
   assert.equal(created.status, 200);
@@ -735,7 +762,7 @@ test('salir invalida la sesión', async () => {
 });
 
 test('usuarios, roles, notificaciones y configuración se guardan', async () => {
-  const { users, roles, notifications, documentInfo, folioConfig, processes } = await state();
+  const { users, roles, notifications, documentInfo, folioConfig, sites } = await state();
   const user = { ...users[1], id: 'user-nuevo', email: 'nuevo@carso.com', roles: ['verifier', 'creator'] as any };
   assert.equal((await call('PUT', '/users/user-nuevo', user)).status, 200);
   assert.equal((await call('PUT', `/roles/${roles[1].id}`, { ...roles[1], permissions: ['ver_acciones'] })).status, 200);
@@ -746,14 +773,14 @@ test('usuarios, roles, notificaciones y configuración se guardan', async () => 
   await callAs(notifications[0].userId.replace('user-', ''), 'POST', readPath, {});
   await call('PUT', '/document-info', { ...documentInfo, title: 'Título' });
   await call('PUT', '/folio-config', { ...folioConfig, year: '27', previousYear: '26' });
-  await call('PUT', `/processes/${processes[0].id}`, { ...processes[0], isActive: false });
+  await call('PUT', `/sites/${sites[0].id}`, { ...sites[0], isActive: false });
   const now = await state();
   assert.deepEqual(now.users.at(-1), user);
   assert.deepEqual(now.roles[1].permissions, ['ver_acciones']);
   assert.equal(now.notifications[0].isRead, true);
   assert.equal(now.documentInfo.title, 'Título');
   assert.equal(now.folioConfig.year, '27');
-  assert.equal(now.processes[0].isActive, false);
+  assert.equal(now.sites[0].isActive, false);
 });
 
 test('el restablecimiento demo está deshabilitado por defecto', async () => {
@@ -789,4 +816,20 @@ test('migrar cambia los códigos provisionales y agrega la columna, sin perder d
   const { action } = await read(id);
   assert.deepEqual([action.documentCode, action.documentRevision], ['FR-GC-07', 'REV. 04']);
   assert.equal(action.section2.description, initialDataset().actions.find((a) => a.folio === 'ECU-SI-AM-26-005')!.section2.description);
+});
+
+test('migrar la lista global da a cada autor los procesos de sus acciones, una sola vez', async () => {
+  await seedAction('proceso-previo', (a) => {
+    Object.assign(a, { createdByUserId: 'user-luisa', process: 'Proceso previo' });
+    a.section1.relatedProcesses = ['Proceso previo', 'PROCESO PREVIO', 'Otro previo'];
+  });
+  await seedAction('sin-autor', (a) => Object.assign(a, { createdByUserId: 'user-borrado', process: 'Huérfano' }));
+  await pool.query('DROP TABLE user_processes');
+  await migrate();
+  const names = async () => (await state()).processes.filter((p) => p.userId === 'user-luisa').map((p) => p.name);
+  assert.deepEqual(await names(), ['Proceso previo', 'Otro previo']);
+  await pool.query("DELETE FROM user_processes WHERE name = 'Otro previo'");
+  await migrate();
+  assert.deepEqual(await names(), ['Proceso previo']);
+  assert.equal((await read('proceso-previo')).action.process, 'Proceso previo');
 });

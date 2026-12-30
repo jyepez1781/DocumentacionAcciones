@@ -348,6 +348,13 @@ export interface CatalogItem {
   order?: number;
 }
 
+/** Proceso que una persona creó para usarlo en sus acciones. */
+export interface UserProcess {
+  id: string;
+  userId: string;
+  name: string;
+}
+
 /** Foliación de un año que ya no está en uso. */
 export interface FolioYear {
   year: string;

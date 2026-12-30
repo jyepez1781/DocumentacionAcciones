@@ -84,6 +84,14 @@ aplicación estaba apagada, el cambio se hace al volver a usarla. Queda registra
 
 Si ya tenía la base creada, ejecute `npm run db:migrate` (con Docker se ejecuta solo al iniciar).
 
+## Procesos
+
+Cada persona con permiso para crear acciones crea sus procesos en el formulario de la acción y solo ve los suyos; no
+son una configuración general. Quitar uno de la lista no cambia las acciones que ya lo usan.
+
+Al actualizar, `npm run db:migrate` da a cada persona los procesos de las acciones que creó. La lista global anterior
+queda guardada en la tabla `processes`, sin uso.
+
 ## Formatos de cada tipo de acción
 
 | Tipo | Formato | Recorrido |

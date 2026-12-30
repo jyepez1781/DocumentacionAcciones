@@ -44,7 +44,7 @@ interface AdminCatalogsProps {
   currentUser: User;
 }
 
-type CatalogSection = 'tipos_accion' | 'procesos' | 'areas' | 'sedes' | 'beneficios' | 'usuarios' | 'roles' | 'folio' | 'documento';
+type CatalogSection = 'tipos_accion' | 'areas' | 'sedes' | 'beneficios' | 'usuarios' | 'roles' | 'folio' | 'documento';
 
 export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => {
   const canManageCatalogs = db.canAdminCatalogs(currentUser);
@@ -56,7 +56,6 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
 
   // Catalogs & System state from DB
   const [actionTypes, setActionTypes] = useState<ActionTypeConfig[]>(db.getActionTypes());
-  const [processes, setProcesses] = useState<CatalogItem[]>(db.getProcesses());
   const [areas, setAreas] = useState<CatalogItem[]>(db.getAreas());
   const [sites, setSites] = useState<CatalogItem[]>(db.getSites());
   const [benefitTypes, setBenefitTypes] = useState<CatalogItem[]>(db.getBenefitTypes());
@@ -94,7 +93,6 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
   useEffect(() => {
     const unsub = db.subscribe(() => {
       setActionTypes([...db.getActionTypes()]);
-      setProcesses([...db.getProcesses()]);
       setAreas([...db.getAreas()]);
       setSites([...db.getSites()]);
       setBenefitTypes([...db.getBenefitTypes()]);
@@ -108,7 +106,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
 
   // Keep activeSection within the sections permitted for the active user
   useEffect(() => {
-    const catalogSections: CatalogSection[] = ['tipos_accion', 'beneficios', 'procesos', 'areas', 'sedes', 'folio', 'documento'];
+    const catalogSections: CatalogSection[] = ['tipos_accion', 'beneficios', 'areas', 'sedes', 'folio', 'documento'];
     const userSections: CatalogSection[] = ['usuarios', 'roles'];
     if (catalogSections.includes(activeSection) && !canManageCatalogs && canManageUsers) {
       setActiveSection('usuarios');
@@ -357,11 +355,11 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
   };
 
   // -------------------------------------------------------------
-  // OTHER CATALOGS (PROCESOS, AREAS, SEDES)
+  // OTHER CATALOGS (AREAS, SEDES)
   // -------------------------------------------------------------
   const [catalogItemToEdit, setCatalogItemToEdit] = useState<CatalogItem | null>(null);
   const [isCatalogItemModalOpen, setIsCatalogItemModalOpen] = useState(false);
-  const [catalogItemType, setCatalogItemType] = useState<'process' | 'area' | 'site'>('process');
+  const [catalogItemType, setCatalogItemType] = useState<'area' | 'site'>('area');
   const [catCode, setCatCode] = useState('');
   const [catName, setCatName] = useState('');
   const [catDesc, setCatDesc] = useState('');
@@ -369,7 +367,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
   const [catError, setCatError] = useState<string | null>(null);
   const [areaSearch, setAreaSearch] = useState('');
 
-  const handleOpenCatalogItemModal = (type: 'process' | 'area' | 'site', item?: CatalogItem) => {
+  const handleOpenCatalogItemModal = (type: 'area' | 'site', item?: CatalogItem) => {
     setCatalogItemType(type);
     setCatError(null);
     if (item) {
@@ -423,9 +421,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
     };
 
     try {
-      if (catalogItemType === 'process') {
-        db.saveProcess(item);
-      } else if (catalogItemType === 'area') {
+      if (catalogItemType === 'area') {
         db.saveArea(item);
         db.setAreaSequence(item.code, catSequence);
       } else if (catalogItemType === 'site') {
@@ -439,10 +435,9 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
     }
   };
 
-  const handleToggleCatalogItemActive = (type: 'process' | 'area' | 'site', item: CatalogItem) => {
+  const handleToggleCatalogItemActive = (type: 'area' | 'site', item: CatalogItem) => {
     const updated = { ...item, isActive: !item.isActive };
-    if (type === 'process') db.saveProcess(updated);
-    else if (type === 'area') db.saveArea(updated);
+    if (type === 'area') db.saveArea(updated);
     else if (type === 'site') db.saveSite(updated);
     showFeedback(`Elemento "${item.name}" marcado como ${updated.isActive ? 'Activo' : 'Inactivo'}.`);
   };
@@ -558,16 +553,6 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
 
         {canManageCatalogs && (
           <>
-            <button
-              onClick={() => setActiveSection('procesos')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                activeSection === 'procesos' ? 'bg-orange-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Procesos ({processes.length})</span>
-            </button>
-
             <button
               onClick={() => setActiveSection('areas')}
               className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
@@ -1037,68 +1022,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
       )}
 
       {/* ============================================================= */}
-      {/* 4. PROCESOS */}
-      {/* ============================================================= */}
-      {canManageCatalogs && activeSection === 'procesos' && (
-        <div className="space-y-4">
-          <div className="p-4 bg-white border border-slate-200 rounded-xl shadow-xs flex justify-between items-center">
-            <span className="text-xs text-slate-600">Catálogo de procesos de la organización vinculados a acciones de mejora.</span>
-            <button
-              onClick={() => handleOpenCatalogItemModal('process')}
-              className="px-4 py-2 text-xs font-bold text-white bg-orange-600 hover:bg-orange-700 rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Nuevo Proceso</span>
-            </button>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
-            <table className="w-full text-xs text-left">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                  <th className="p-3 font-semibold w-28">Código</th>
-                  <th className="p-3 font-semibold">Nombre del Proceso</th>
-                  <th className="p-3 font-semibold">Descripción</th>
-                  <th className="p-3 font-semibold text-center w-28">Estado</th>
-                  <th className="p-3 text-right font-semibold w-36">Acciones</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {processes.map((proc) => (
-                  <tr key={proc.id} className="hover:bg-slate-50/50">
-                    <td className="p-3 font-mono font-bold text-slate-800">{proc.code}</td>
-                    <td className="p-3 font-semibold text-slate-900">{proc.name}</td>
-                    <td className="p-3 text-slate-600">{proc.description || 'Sin descripción'}</td>
-                    <td className="p-3 text-center">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${proc.isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>
-                        {proc.isActive ? 'Activo' : 'Inactivo'}
-                      </span>
-                    </td>
-                    <td className="p-3 text-right space-x-2">
-                      <button
-                        onClick={() => handleOpenCatalogItemModal('process', proc)}
-                        className="inline-flex items-center gap-1 text-slate-700 hover:text-slate-900 font-semibold p-1 hover:bg-slate-100 rounded"
-                      >
-                        <Edit2 className="w-3.5 h-3.5 text-blue-600" />
-                        <span>Editar</span>
-                      </button>
-                      <button
-                        onClick={() => handleToggleCatalogItemActive('process', proc)}
-                        className={`text-xs font-semibold ${proc.isActive ? 'text-rose-600 hover:underline' : 'text-emerald-700 hover:underline'}`}
-                      >
-                        {proc.isActive ? 'Inactivar' : 'Activar'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* ============================================================= */}
-      {/* 5. ÁREAS (CON ABREVIATURA ÚNICA Y SECUENCIAL INDEPENDIENTE) */}
+      {/* 4. ÁREAS (CON ABREVIATURA ÚNICA Y SECUENCIAL INDEPENDIENTE) */}
       {/* ============================================================= */}
       {canManageCatalogs && activeSection === 'areas' && (
         <div className="space-y-4">
@@ -1195,7 +1119,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
       )}
 
       {/* ============================================================= */}
-      {/* 6. SEDES */}
+      {/* 5. SEDES */}
       {/* ============================================================= */}
       {canManageCatalogs && activeSection === 'sedes' && (
         <div className="space-y-4">
@@ -1256,7 +1180,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
       )}
 
       {/* ============================================================= */}
-      {/* 7. FOLIO CONFIG (POR ÁREA) */}
+      {/* 6. FOLIO CONFIG (POR ÁREA) */}
       {/* ============================================================= */}
       {canManageCatalogs && activeSection === 'folio' && (
         <form
@@ -1517,7 +1441,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
       )}
 
       {/* ============================================================= */}
-      {/* 8. CÓDIGO Y REVISIÓN DOCUMENTAL */}
+      {/* 7. CÓDIGO Y REVISIÓN DOCUMENTAL */}
       {/* ============================================================= */}
       {canManageCatalogs && activeSection === 'documento' && (
         <form onSubmit={(e) => { e.preventDefault(); db.saveDocumentInfo(docInfo); showFeedback('Parámetros documentales oficiales actualizados.'); }} className="p-6 bg-white border border-slate-200 rounded-xl shadow-xs space-y-4 max-w-xl">
@@ -1944,7 +1868,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
       )}
 
       {/* ============================================================= */}
-      {/* MODAL: PROCESOS / ÁREAS / SEDES */}
+      {/* MODAL: ÁREAS / SEDES */}
       {/* ============================================================= */}
       {isCatalogItemModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
@@ -1962,8 +1886,8 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                       ? 'Editar Área y Abreviatura Única'
                       : 'Nueva Área con Numeración Independiente'
                     : catalogItemToEdit
-                    ? `Editar ${catalogItemType === 'process' ? 'Proceso' : 'Sede'}`
-                    : `Nuevo ${catalogItemType === 'process' ? 'Proceso' : 'Sede'}`}
+                    ? 'Editar Sede'
+                    : 'Nueva Sede'}
                 </h3>
               </div>
               <button onClick={() => setIsCatalogItemModalOpen(false)} className="text-slate-400 hover:text-white">

@@ -14,12 +14,12 @@ import {
   ActionObserver,
   SignatureRequest,
   ActionTypeId,
-  ActionTypeConfig
+  ActionTypeConfig,
+  UserProcess
 } from '../types';
 import {
   INITIAL_USERS,
   INITIAL_ROLES,
-  INITIAL_PROCESSES,
   INITIAL_AREAS,
   INITIAL_SITES,
   INITIAL_BENEFIT_TYPES,
@@ -534,22 +534,29 @@ class StorageEngine extends AccessPolicy {
   }
 
   // --- CATALOGS ---
-  public getProcesses(): CatalogItem[] {
-    try {
-      const data = this.cache.getItem(STORAGE_KEYS.PROCESSES);
-      return data ? JSON.parse(data) : INITIAL_PROCESSES;
-    } catch {
-      return INITIAL_PROCESSES;
-    }
+  /** Los procesos que creó el usuario de la sesión. */
+  public getProcesses(): UserProcess[] {
+    const data = this.cache.getItem(STORAGE_KEYS.PROCESSES);
+    return data ? JSON.parse(data) : [];
   }
 
-  public saveProcess(item: CatalogItem): void {
+  /** Agrega un proceso a la lista del usuario y devuelve su nombre. Si ya lo tenía, usa el existente. */
+  public createProcess(name: string): string {
+    const trimmed = name.trim();
     const list = this.getProcesses();
-    const idx = list.findIndex((i) => i.id === item.id);
-    if (idx >= 0) list[idx] = item;
-    else list.push(item);
-    this.cache.setItem(STORAGE_KEYS.PROCESSES, JSON.stringify(list));
-    this.send('PUT', `/processes/${seg(item.id)}`, item);
+    const existing = list.find((p) => p.name.localeCompare(trimmed, 'es', { sensitivity: 'base' }) === 0);
+    if (existing) return existing.name;
+    const created: UserProcess = { id: `process-${generateUUID()}`, userId: this.currentUserId, name: trimmed };
+    this.cache.setItem(STORAGE_KEYS.PROCESSES, JSON.stringify([...list, created]));
+    this.send('POST', '/processes', created);
+    this.notify();
+    return trimmed;
+  }
+
+  /** Lo quita de la lista del usuario; las acciones que lo usan no cambian. */
+  public deleteProcess(id: string): void {
+    this.cache.setItem(STORAGE_KEYS.PROCESSES, JSON.stringify(this.getProcesses().filter((p) => p.id !== id)));
+    this.send('DELETE', `/processes/${seg(id)}`);
     this.notify();
   }
 

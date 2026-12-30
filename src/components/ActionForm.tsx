@@ -11,6 +11,7 @@ import { generateUUID } from '../services/crypto';
 import { getActionTypeBadgeClasses, getActionTypeCardBorderActive } from '../services/actionTypeUtils';
 import { FormatData, formatData, formatOfType } from '../services/actionFormats';
 import { Field, FormatSection, SelectField, YesNoField } from './FormFields';
+import { NewProcess } from './NewProcess';
 import { FilePlus2, ArrowLeft, Save, Trash2, Layers, AlertCircle } from 'lucide-react';
 
 interface ActionFormProps {
@@ -33,7 +34,7 @@ export const ActionForm: React.FC<ActionFormProps> = ({
   onCancel,
   onSaveAction,
 }) => {
-  const processes = db.getProcesses().filter((p) => p.isActive || p.name === actionToEdit?.process);
+  const ownProcesses = db.getProcesses();
   const areas = db.getAreas().filter((a) => a.isActive);
   const sites = db.getSites().filter((s) => s.isActive || s.name === actionToEdit?.site);
   const benefitTypes = db.getBenefitTypes().filter((b) => b.isActive);
@@ -62,9 +63,16 @@ export const ActionForm: React.FC<ActionFormProps> = ({
 
   const [title, setTitle] = useState(actionToEdit?.title ?? '');
   const [selectedCountry, setSelectedCountry] = useState(actionToEdit?.country || currentUser.country || folioConfig.countryCode || 'ECU');
-  const [selectedProcess, setSelectedProcess] = useState(actionToEdit?.process ?? processes[0]?.name ?? '');
+  const [selectedProcess, setSelectedProcess] = useState(actionToEdit?.process ?? '');
   const [otherProcesses, setOtherProcesses] = useState<string[]>(
     (actionToEdit?.section1.relatedProcesses ?? []).filter((p) => p !== actionToEdit?.process));
+  // Los propios, más los que ya tiene la acción aunque los haya creado otra persona
+  const processNames = [...new Set([
+    ...ownProcesses.map((p) => p.name),
+    ...(actionToEdit ? [actionToEdit.process, ...(actionToEdit.section1.relatedProcesses ?? [])] : []),
+    ...otherProcesses, selectedProcess,
+  ])].filter(Boolean);
+  const canCreateProcess = db.canCreateAction(currentUser);
   const [selectedArea, setSelectedArea] = useState(actionToEdit?.area ?? defaultAreaCode);
   const [selectedSite, setSelectedSite] = useState(actionToEdit?.site ?? sites[0]?.name ?? '');
   const [tagInput, setTagInput] = useState('');
@@ -135,6 +143,10 @@ export const ActionForm: React.FC<ActionFormProps> = ({
     setError(null);
     if (!title.trim()) {
       setError('El título de la acción es obligatorio.');
+      return;
+    }
+    if (!selectedProcess) {
+      setError('Cree o elija el proceso relacionado con la acción.');
       return;
     }
 
@@ -394,10 +406,15 @@ export const ActionForm: React.FC<ActionFormProps> = ({
               onChange={(e) => setSelectedProcess(e.target.value)}
               className="w-full text-xs px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-hidden focus:ring-2 focus:ring-orange-500"
             >
-              {processes.map((p) => (
-                <option key={p.id} value={p.name}>{p.name}</option>
+              <option value="" disabled>{processNames.length > 0 ? 'Elija un proceso...' : 'Cree su primer proceso...'}</option>
+              {processNames.map((name) => (
+                <option key={name} value={name}>{name}</option>
               ))}
             </select>
+            {canCreateProcess && <NewProcess startOpen={processNames.length === 0} onCreate={(name) => {
+              setSelectedProcess(name);
+              setOtherProcesses(otherProcesses.filter((p) => p !== name));
+            }} />}
           </div>
 
           <div>
@@ -420,19 +437,38 @@ export const ActionForm: React.FC<ActionFormProps> = ({
         <details className="text-xs" open={otherProcesses.length > 0}>
           <summary className="font-semibold text-slate-700 cursor-pointer">Otros procesos involucrados</summary>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-2">
-            {processes.filter((p) => p.name !== selectedProcess).map((p) => (
-              <label key={p.id} className="flex items-center gap-2 text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={otherProcesses.includes(p.name)}
-                  onChange={(e) => setOtherProcesses(e.target.checked
-                    ? [...otherProcesses, p.name]
-                    : otherProcesses.filter((name) => name !== p.name))}
-                />
-                <span>{p.name}</span>
-              </label>
-            ))}
+            {processNames.filter((name) => name !== selectedProcess).map((name) => {
+              const own = ownProcesses.find((p) => p.name === name);
+              return (
+                <div key={name} className="flex items-center gap-2">
+                  <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={otherProcesses.includes(name)}
+                      onChange={(e) => setOtherProcesses(e.target.checked
+                        ? [...otherProcesses, name]
+                        : otherProcesses.filter((p) => p !== name))}
+                    />
+                    <span>{name}</span>
+                  </label>
+                  {own && canCreateProcess && !otherProcesses.includes(name) && (
+                    <button
+                      type="button"
+                      onClick={() => db.deleteProcess(own.id)}
+                      title="Quitar de mi lista. Las acciones que ya lo usan no cambian."
+                      aria-label={`Quitar ${name} de mi lista`}
+                      className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
+          {canCreateProcess && <NewProcess onCreate={(name) => {
+            if (name !== selectedProcess && !otherProcesses.includes(name)) setOtherProcesses([...otherProcesses, name]);
+          }} />}
         </details>
 
         {/* Tags */}

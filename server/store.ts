@@ -9,10 +9,11 @@ import type {
   SystemNotification,
   SystemRole,
   User,
+  UserProcess,
 } from '../src/types';
 import { changeFolioYear, currentFolioYear, folioClock } from '../src/services/folioYears';
 import type { DocumentInfo, Dataset, SystemState } from '../src/types/state';
-import { Row, insertRows, run, saveRow, selectRows, transaction } from './database';
+import { Row, fillUserProcesses, insertRows, run, saveRow, selectRows, transaction } from './database';
 import { insertAction, loadActions, updateAction } from './actionStore';
 import { SnapshotPolicy } from '../src/services/accessPolicy';
 import { RuleContext, SignatureInput, applySignature, applyUpdate, checkShape, describeChanges, prepareNew } from './actionRules';
@@ -20,7 +21,7 @@ import { Actor, addAudit, addSystemAudit, auditRow } from './audit';
 import { createTemporaryPassword } from './auth';
 import { StoreError } from './errors';
 
-export type CatalogTable = 'processes' | 'areas' | 'sites' | 'benefit_types';
+export type CatalogTable = 'areas' | 'sites' | 'benefit_types';
 
 const AUDIT_VIEW_LIMIT = 200;
 const code = (value: string) => String(value ?? '').trim().toUpperCase();
@@ -191,6 +192,7 @@ export async function loadStateFor(pool: Pool, userId: string): Promise<SystemSt
   return {
     ...state,
     actions,
+    processes: state.processes.filter((p) => p.userId === user.id),
     versions: Object.fromEntries(actions.map((a) => [a.id, state.versions[a.id]])),
     auditLogs: policy.canViewAudit(user) ? state.auditLogs : [],
     notifications: state.notifications.filter((n) => n.userId === user.id || n.userId === 'all'),
@@ -213,7 +215,9 @@ export function loadState(pool: Pool): Promise<Omit<SystemState, 'currentUserId'
       versions,
       users,
       roles: await loadRoles(conn),
-      processes: await loadCatalog(conn, 'processes'),
+      processes: (await selectRows(conn, 'SELECT * FROM user_processes ORDER BY seq')).map((r) => ({
+        id: r.id, userId: r.user_id, name: r.name,
+      })),
       areas: await loadCatalog(conn, 'areas'),
       sites: await loadCatalog(conn, 'sites'),
       benefitTypes: await loadCatalog(conn, 'benefit_types'),
@@ -692,6 +696,29 @@ export const saveCatalogItem = (pool: Pool, table: Exclude<CatalogTable, 'areas'
     await auditConfig(conn, actor, table, item.id, describeItem(item));
   });
 
+/** Cada persona crea los procesos de sus acciones; nadie más los ve en su lista. */
+export const createProcess = (pool: Pool, process: Partial<UserProcess>, actor: Actor) =>
+  transaction(pool, async (conn) => {
+    const name = typeof process.name === 'string' ? process.name.trim() : '';
+    if (!name || typeof process.id !== 'string' || !process.id) {
+      throw new StoreError(400, 'El nombre del proceso es obligatorio.');
+    }
+    const same = await selectRows(conn, 'SELECT id FROM user_processes WHERE user_id = ? AND name = ?', [actor.userId, name]);
+    if (same.length > 0) throw new StoreError(409, `Ya tiene un proceso llamado "${name}".`);
+    await insertRows(conn, 'user_processes', [{ id: process.id, user_id: actor.userId, name }]);
+    await addAudit(conn, actor, { action: 'CREAR_PROCESO', entity: 'UserProcess', entityId: process.id, details: `Proceso ${name}.` });
+  });
+
+/** Lo quita de la lista de su dueño. Las acciones que lo usan conservan el nombre. */
+export const deleteProcess = (pool: Pool, id: string, actor: Actor) =>
+  transaction(pool, async (conn) => {
+    const [process] = await selectRows(
+      conn, 'SELECT name FROM user_processes WHERE id = ? AND user_id = ? FOR UPDATE', [id, actor.userId]);
+    if (!process) throw new StoreError(404, 'El proceso no está en su lista.');
+    await run(conn, 'DELETE FROM user_processes WHERE id = ? AND user_id = ?', [id, actor.userId]);
+    await addAudit(conn, actor, { action: 'ELIMINAR_PROCESO', entity: 'UserProcess', entityId: id, details: `Proceso ${process.name}.` });
+  });
+
 export const saveActionType = (pool: Pool, type: ActionTypeConfig, actor: Actor) =>
   transaction(pool, async (conn) => {
     checkNamed(type);
@@ -761,7 +788,7 @@ export const markNotificationRead = (pool: Pool, id: string, userId: string) =>
 const DATA_TABLES = [
   'notifications', 'audit_logs', 'actions', 'document_info', 'folio_type_area_sequences',
   'folio_area_sequences', 'folio_year_history', 'folio_config', 'action_types', 'benefit_types', 'sites', 'areas',
-  'processes', 'users', 'roles',
+  'user_processes', 'users', 'roles',
 ];
 
 /** Carga un conjunto completo de datos. Con `replace` borra antes todo lo existente. */
@@ -782,7 +809,6 @@ export const loadDataset = (pool: Pool, data: Dataset, replace: boolean) =>
     for (const user of data.users) await writeUser(conn, user);
     await insertRows(conn, 'user_credentials',
       credentials.filter((c) => data.users.some((u) => u.id === c.user_id)));
-    await insertRows(conn, 'processes', data.processes.map(catalogRow));
     await insertRows(conn, 'areas', data.areas.map((a) => catalogRow({ ...a, code: code(a.code) })));
     await insertRows(conn, 'sites', data.sites.map(catalogRow));
     await insertRows(conn, 'benefit_types', data.benefitTypes.map(catalogRow));
@@ -791,6 +817,7 @@ export const loadDataset = (pool: Pool, data: Dataset, replace: boolean) =>
     await insertRows(conn, 'document_info', [documentInfoRow(data.documentInfo)]);
     // Las listas vienen de la más reciente a la más antigua; se insertan al revés para conservar ese orden.
     for (const action of [...data.actions].reverse()) await insertAction(conn, action);
+    await fillUserProcesses(conn);
     await insertRows(conn, 'audit_logs', [...data.auditLogs].reverse().map(auditRow));
     await insertRows(conn, 'notifications', [...data.notifications].reverse().map(notificationRow));
   });
