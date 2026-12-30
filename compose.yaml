@@ -21,6 +21,10 @@ services:
     ports:
       # Solo este equipo puede entrar.
       - "127.0.0.1:3000:3000"
+    networks: [web, interna]
+    # La aplicacion no necesita privilegios del sistema.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
   db:
     container_name: sgad-db
@@ -40,6 +44,14 @@ services:
       interval: 5s
       timeout: 5s
       retries: 60
+    networks: [interna]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  web:
+  # Sin salida a internet: solo une la aplicacion con la base.
+  interna:
+    internal: true
 
 volumes:
   datos:

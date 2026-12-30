@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import type {
   ActionTypeConfig,
@@ -14,7 +13,8 @@ import type { DocumentInfo, Dataset, SystemState } from '../src/types/state';
 import { Row, insertRows, run, saveRow, selectRows, transaction } from './database';
 import { insertAction, loadActions, updateAction } from './actionStore';
 import { SnapshotPolicy } from '../src/services/accessPolicy';
-import { RuleContext, SignatureInput, applySignature, applyUpdate, checkShape, prepareNew } from './actionRules';
+import { RuleContext, SignatureInput, applySignature, applyUpdate, checkShape, describeChanges, prepareNew } from './actionRules';
+import { Actor, addAudit, auditRow } from './audit';
 import { createTemporaryPassword } from './auth';
 import { StoreError } from './errors';
 
@@ -65,20 +65,6 @@ const actionTypeRow = (t: ActionTypeConfig): Row => ({
   is_active: t.isActive,
   has_custom_template: t.hasCustomTemplate,
   sort_order: t.order,
-});
-
-const auditRow = (a: AuditRecord): Row => ({
-  id: a.id,
-  timestamp: new Date(a.timestamp),
-  user_id: a.userId,
-  user_name: a.userName,
-  user_role: a.userRole,
-  action: a.action,
-  entity: a.entity,
-  entity_id: a.entityId,
-  details: a.details,
-  ip_address: a.ipAddress,
-  hash: a.hash ?? null,
 });
 
 const notificationRow = (n: SystemNotification): Row => ({
@@ -271,29 +257,6 @@ export function loadState(pool: Pool): Promise<Omit<SystemState, 'currentUserId'
 }
 
 // --- Acciones ---
-async function addAudit(
-  conn: PoolConnection,
-  userId: string,
-  ip: string,
-  entry: Pick<AuditRecord, 'action' | 'entity' | 'entityId' | 'details'>
-): Promise<AuditRecord> {
-  const [user] = await selectRows(conn, 'SELECT id, name FROM users WHERE id = ?', [userId]);
-  if (!user) throw new StoreError(400, 'El usuario que realiza el cambio no existe.');
-  const [role] = await selectRows(
-    conn, 'SELECT role_id FROM user_roles WHERE user_id = ? ORDER BY position LIMIT 1', [userId]);
-  const record: AuditRecord = {
-    id: `aud-${randomUUID()}`,
-    timestamp: new Date().toISOString(),
-    userId,
-    userName: user.name,
-    userRole: role?.role_id ?? 'usuario',
-    ...entry,
-    ipAddress: ip,
-  };
-  await insertRows(conn, 'audit_logs', [auditRow(record)]);
-  return record;
-}
-
 export interface SavedAction {
   version: number;
   /** La acción tal como quedó guardada: el servidor completa autores, fechas y versiones. */
@@ -306,6 +269,8 @@ async function lockAction(conn: PoolConnection, id: string): Promise<{ action: I
   const locked = await selectRows(conn, 'SELECT id FROM actions WHERE id = ? FOR UPDATE', [id]);
   if (locked.length === 0) return null;
   const { actions, versions } = await loadActions(conn, id);
+  // La base no distingue mayúsculas ni tildes: "ID" encontraría la acción "id".
+  if (actions[0].id !== id) throw new StoreError(400, 'La solicitud no es válida.');
   return { action: actions[0], version: versions[id] };
 }
 
@@ -354,10 +319,12 @@ export function saveAction(
     }
     checkVersion(current, baseVersion);
 
+    let changes = '';
     if (current) {
       const next = applyUpdate(context, current.action, incoming);
       if (!next) return { version: current.version, action: current.action, audit: null };
       await updateAction(conn, next);
+      changes = describeChanges(current.action, next);
     } else {
       let parent: ImprovementAction | undefined;
       if (incoming.parentActionFolio) {
@@ -368,11 +335,12 @@ export function saveAction(
       await checkNewFolio(conn, incoming, parent);
       await insertAction(conn, prepareNew(context, incoming, parent));
     }
-    const audit = await addAudit(conn, userId, ip, {
+    const audit = await addAudit(conn, { userId, ip }, {
       action: current ? 'ACTUALIZAR_ACCION' : 'CREAR_ACCION',
       entity: 'ImprovementAction',
       entityId: incoming.folio,
-      details: summary,
+      // El resumen lo escribe el navegador; lo que cambió lo determina el servidor.
+      details: [summary, changes && `[Cambios: ${changes}]`].filter(Boolean).join(' '),
     });
     return { version: (current?.version ?? 0) + 1, action: await reload(conn, incoming.id), audit };
   });
@@ -389,7 +357,7 @@ export function signAction(
     const next = applySignature(context, current.action, input, ip);
     checkVersion(current, baseVersion);
     await updateAction(conn, next);
-    const audit = await addAudit(conn, userId, ip, {
+    const audit = await addAudit(conn, { userId, ip }, {
       action: 'FIRMAR_ACCION',
       entity: 'ImprovementAction',
       entityId: next.folio,
@@ -412,7 +380,7 @@ export function deleteDraftAction(pool: Pool, id: string, userId: string, ip: st
     }
     await run(conn, 'DELETE FROM actions WHERE id = ?', [id]);
     const { folio } = current.action;
-    const audit = await addAudit(conn, userId, ip, {
+    const audit = await addAudit(conn, { userId, ip }, {
       action: 'ELIMINAR_BORRADOR',
       entity: 'ImprovementAction',
       entityId: folio,
@@ -446,6 +414,10 @@ export function reserveFolio(
 
     const countryCode = code(country || config.country_code);
     const areaCode = code(area || config.area_code);
+    const [knownArea] = await selectRows(conn, 'SELECT code FROM areas WHERE code = ? AND is_active', [areaCode]);
+    if (!knownArea || code(knownArea.code) !== areaCode || !/^[A-Z0-9]{1,10}$/.test(countryCode)) {
+      throw new StoreError(400, 'El país o el área no son válidos.');
+    }
     const prefix = code(type.code);
     const key = `${prefix}::${areaCode}`;
 
@@ -492,16 +464,25 @@ async function writeFolioConfig(conn: PoolConnection, c: FolioConfig): Promise<v
     Object.entries(c.typeAreaSequences ?? {}).map(([sequence_key, sequence]) => ({ sequence_key, sequence })));
 }
 
-export const saveFolioConfig = (pool: Pool, config: FolioConfig) =>
+/** Deja constancia de un cambio de configuración. */
+const auditConfig = (conn: PoolConnection, actor: Actor, entity: string, entityId: string, details: string) =>
+  addAudit(conn, actor, { action: 'CAMBIAR_CONFIGURACION', entity, entityId, details });
+
+export const saveFolioConfig = (pool: Pool, config: FolioConfig, actor: Actor) =>
   transaction(pool, async (conn) => {
     await lockFolioConfig(conn);
+    const before = await loadFolioConfig(conn);
     await writeFolioConfig(conn, config);
+    await auditConfig(conn, actor, 'FolioConfig', 'folios',
+      `Configuración de folios. Antes: ${JSON.stringify(before)}. Ahora: ${JSON.stringify(await loadFolioConfig(conn))}.`);
   });
 
-export const setAreaSequence = (pool: Pool, areaCode: string, sequence: number) =>
+export const setAreaSequence = (pool: Pool, areaCode: string, sequence: number, actor: Actor) =>
   transaction(pool, async (conn) => {
     await lockFolioConfig(conn);
-    await setAreaSeq(conn, code(areaCode), Math.max(0, Math.floor(sequence)));
+    const value = Math.max(0, Math.floor(sequence));
+    await setAreaSeq(conn, code(areaCode), value);
+    await auditConfig(conn, actor, 'FolioConfig', code(areaCode), `Secuencial de folios del área ${code(areaCode)}: ${value}.`);
   });
 
 // --- Usuarios, roles y catálogos ---
@@ -534,54 +515,56 @@ async function checkAdminRemains(conn: PoolConnection): Promise<void> {
 
 const lockRoles = (conn: PoolConnection) => selectRows(conn, 'SELECT id FROM roles ORDER BY id FOR UPDATE');
 
-export const saveUser = (pool: Pool, user: User, actorId: string, ip: string) =>
+export const saveUser = (pool: Pool, user: User, actor: Actor) =>
   transaction(pool, async (conn) => {
     const email = String(user.email ?? '').trim().toLowerCase();
     if (!email || !String(user.name ?? '').trim() || !Array.isArray(user.roles) || user.roles.length === 0) {
       throw new StoreError(400, 'El nombre, el correo y al menos un rol son obligatorios.');
     }
+    // "all" identifica los avisos dirigidos a todos.
+    if (user.id.toLowerCase() === 'all') throw new StoreError(400, 'Ese identificador de usuario está reservado.');
     await lockRoles(conn);
     const others = await selectRows(conn, 'SELECT email FROM users WHERE email = ? AND id <> ?', [email, user.id]);
     if (others.length > 0) throw new StoreError(409, 'Ese correo ya pertenece a otro usuario.');
     await writeUser(conn, { ...user, email });
     if (!user.isActive) await run(conn, 'DELETE FROM sessions WHERE user_id = ?', [user.id]);
     await checkAdminRemains(conn);
-    await addAudit(conn, actorId, ip, {
+    await addAudit(conn, actor, {
       action: 'GUARDAR_USUARIO', entity: 'User', entityId: user.id,
       details: `Usuario ${user.name} (${user.isActive ? 'activo' : 'inactivo'}). Roles: ${user.roles.join(', ')}.`,
     });
   });
 
-export const deleteUser = (pool: Pool, id: string, actorId: string, ip: string) =>
+export const deleteUser = (pool: Pool, id: string, actor: Actor) =>
   transaction(pool, async (conn) => {
     await lockRoles(conn);
-    await addAudit(conn, actorId, ip, {
+    await addAudit(conn, actor, {
       action: 'ELIMINAR_USUARIO', entity: 'User', entityId: id, details: `Usuario ${id} eliminado.`,
     });
     await run(conn, 'DELETE FROM users WHERE id = ?', [id]);
     await checkAdminRemains(conn);
   });
 
-export const saveRole = (pool: Pool, role: SystemRole, actorId: string, ip: string) =>
+export const saveRole = (pool: Pool, role: SystemRole, actor: Actor) =>
   transaction(pool, async (conn) => {
     if (!Array.isArray(role.permissions)) throw new StoreError(400, 'El rol está incompleto.');
     await lockRoles(conn);
     await writeRole(conn, role);
     await checkAdminRemains(conn);
-    await addAudit(conn, actorId, ip, {
+    await addAudit(conn, actor, {
       action: 'GUARDAR_ROL', entity: 'SystemRole', entityId: role.id,
       details: `Rol ${role.name} (${role.isActive ? 'activo' : 'inactivo'}). Permisos: ${role.permissions.join(', ') || 'ninguno'}.`,
     });
   });
 
 /** Genera una contraseña temporal para el usuario y cierra sus sesiones. */
-export async function resetPassword(pool: Pool, id: string, actorId: string, ip: string): Promise<{ temporaryPassword: string }> {
+export async function resetPassword(pool: Pool, id: string, actor: Actor): Promise<{ temporaryPassword: string }> {
   const temporary = await createTemporaryPassword();
   await transaction(pool, async (conn) => {
     const [user] = await selectRows(conn, 'SELECT name FROM users WHERE id = ?', [id]);
     if (!user) throw new StoreError(404, 'El usuario ya no existe.');
     await temporary.save(conn, id);
-    await addAudit(conn, actorId, ip, {
+    await addAudit(conn, actor, {
       action: 'RESTABLECER_CONTRASENA', entity: 'User', entityId: id,
       details: `Contraseña temporal generada para ${user.name}.`,
     });
@@ -614,18 +597,42 @@ export async function issuePasswords(pool: Pool, emails: string[] | null): Promi
   return issued;
 }
 
-export const saveCatalogItem = (pool: Pool, table: Exclude<CatalogTable, 'areas'>, item: CatalogItem) =>
-  transaction(pool, (conn) => saveRow(conn, table, catalogRow(item)));
+const describeItem = (item: { code: string; name: string; isActive: boolean }) =>
+  `${item.code} · ${item.name} (${item.isActive ? 'activo' : 'inactivo'}).`;
 
-export const saveActionType = (pool: Pool, type: ActionTypeConfig) =>
-  transaction(pool, (conn) => saveRow(conn, 'action_types', actionTypeRow(type)));
+function checkNamed(item: { code: string; name: string }): void {
+  // Un área sin nombre coincidiría con el departamento de cualquier usuario.
+  if (!String(item.code ?? '').trim() || !String(item.name ?? '').trim()) {
+    throw new StoreError(400, 'El código y el nombre son obligatorios.');
+  }
+}
 
-export const saveDocumentInfo = (pool: Pool, info: DocumentInfo) =>
-  transaction(pool, (conn) => saveRow(conn, 'document_info', documentInfoRow(info)));
+export const saveCatalogItem = (pool: Pool, table: Exclude<CatalogTable, 'areas'>, item: CatalogItem, actor: Actor) =>
+  transaction(pool, async (conn) => {
+    checkNamed(item);
+    await saveRow(conn, table, catalogRow(item));
+    await auditConfig(conn, actor, table, item.id, describeItem(item));
+  });
+
+export const saveActionType = (pool: Pool, type: ActionTypeConfig, actor: Actor) =>
+  transaction(pool, async (conn) => {
+    checkNamed(type);
+    await saveRow(conn, 'action_types', actionTypeRow(type));
+    await auditConfig(conn, actor, 'action_types', type.id,
+      `${describeItem(type)} Formato ${type.documentCode} ${type.documentRevision}.`);
+  });
+
+export const saveDocumentInfo = (pool: Pool, info: DocumentInfo, actor: Actor) =>
+  transaction(pool, async (conn) => {
+    await saveRow(conn, 'document_info', documentInfoRow(info));
+    await auditConfig(conn, actor, 'DocumentInfo', info.documentCode,
+      `Documento oficial ${info.documentCode} ${info.documentRevision}: ${info.title}.`);
+  });
 
 /** Guarda el área y mantiene su secuencial de folios si cambia la abreviatura. */
-export const saveArea = (pool: Pool, item: CatalogItem) =>
+export const saveArea = (pool: Pool, item: CatalogItem, actor: Actor) =>
   transaction(pool, async (conn) => {
+    checkNamed(item);
     await lockFolioConfig(conn);
     const area = { ...item, code: code(item.code) };
     const [previous] = await selectRows(conn, 'SELECT code FROM areas WHERE id = ?', [area.id]);
@@ -641,6 +648,7 @@ export const saveArea = (pool: Pool, item: CatalogItem) =>
     const existing = await selectRows(
       conn, 'SELECT 1 FROM folio_area_sequences WHERE area_code = ?', [area.code]);
     if (existing.length === 0) await setAreaSeq(conn, area.code, sequence);
+    await auditConfig(conn, actor, 'areas', area.id, describeItem(area));
   });
 
 // --- Notificaciones ---
@@ -653,7 +661,7 @@ export const addNotification = (pool: Pool, notification: SystemNotification, se
     if (!action || !policy.getActionRelationForUser(action, user).canView) {
       throw new StoreError(403, 'No puede enviar avisos sobre esa acción.');
     }
-    if (notification.userId !== 'all' && !users.some((u) => u.id === notification.userId)) {
+    if (!users.some((u) => u.id === notification.userId)) {
       throw new StoreError(400, 'El destinatario del aviso no existe.');
     }
     await insertRows(conn, 'notifications', [notificationRow({

@@ -6,7 +6,7 @@ import { createPool } from './database';
 
 const isProduction = process.argv.includes('--production');
 const root = path.resolve(import.meta.dirname, '..');
-const app = createApp(createPool(), serverConfig);
+const app = createApp(createPool(), { ...serverConfig, contentSecurityPolicy: isProduction });
 
 if (isProduction) {
   const dist = path.join(root, 'dist');
