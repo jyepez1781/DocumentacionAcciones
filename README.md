@@ -2,7 +2,32 @@
 
 Aplicación React con un servidor Express que guarda los datos en MySQL 8 (o MariaDB 10.5+).
 
-## Puesta en marcha
+## Abrirla con Docker, sin descargar el proyecto
+
+Solo requiere Docker Desktop abierto. Docker toma el código de GitHub y crea también la base MySQL.
+En Windows, en PowerShell (en Mac o Linux escriba `curl` en lugar de `curl.exe`):
+
+1. Construya e inicie la aplicación:
+
+   ```
+   curl.exe -fsSL https://raw.githubusercontent.com/jyepez1781/DocumentacionAcciones/main/compose.yaml | docker compose -f - up -d --build
+   ```
+
+2. Solo la primera vez, cargue los datos de demostración y genere las contraseñas temporales, que se muestran una
+   sola vez:
+
+   ```
+   docker exec sgad-app npm run db:seed
+   docker exec sgad-app npm run db:password -- --all
+   ```
+
+3. Abra http://localhost:3000 y entre con uno de los correos y su contraseña temporal.
+
+- **Actualizar** a lo último de GitHub: repita el paso 1. Los datos se conservan.
+- **Detener:** `docker stop sgad-app sgad-db`. **Volver a abrir:** `docker start sgad-db sgad-app`.
+- Los datos quedan en el volumen `sgad_datos` de Docker; si lo elimina, se pierden.
+
+## Puesta en marcha sin Docker
 
 Requiere Node.js 20.11 o superior y un servidor MySQL.
 

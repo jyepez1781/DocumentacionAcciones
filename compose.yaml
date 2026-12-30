@@ -1,0 +1,45 @@
+# Se usa sin descargar el proyecto (ver README). Solo ASCII: PowerShell altera las tildes al pasarlo a Docker.
+name: sgad
+
+services:
+  app:
+    container_name: sgad-app
+    # Docker toma el codigo directamente de GitHub.
+    build: https://github.com/jyepez1781/DocumentacionAcciones.git#main
+    image: sgad-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_USER: sgad
+      DB_PASSWORD: sgad
+      DB_NAME: sgad
+      # La base esta en la red interna de Docker, sin salir del equipo.
+      DB_ALLOW_PUBLIC_KEY: "true"
+    ports:
+      # Solo este equipo puede entrar.
+      - "127.0.0.1:3000:3000"
+
+  db:
+    container_name: sgad-db
+    image: mysql:8.4
+    restart: unless-stopped
+    # Sin puertos publicados: solo la aplicacion llega a la base.
+    environment:
+      MYSQL_DATABASE: sgad
+      MYSQL_USER: sgad
+      MYSQL_PASSWORD: sgad
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - datos:/var/lib/mysql
+    healthcheck:
+      # Por TCP: durante la preparacion inicial MySQL solo atiende por socket.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-usgad", "-psgad"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+volumes:
+  datos:
