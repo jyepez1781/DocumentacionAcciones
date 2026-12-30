@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { 
   ImprovementAction, 
   User 
@@ -19,8 +19,7 @@ import {
   ShieldCheck,
   Building2,
   Users,
-  Plus,
-  X
+  Plus
 } from 'lucide-react';
 
 interface DashboardProps {
@@ -38,18 +37,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onNavigateToTab,
   onCreateNewAction,
 }) => {
-  const [permissionNotice, setPermissionNotice] = useState(false);
   const visibleActions = db.getVisibleActionsForUser(actions, currentUser);
   const canCreate = db.canCreateAction(currentUser);
-
-  const handleNewActionClick = () => {
-    if (canCreate) {
-      setPermissionNotice(false);
-      onCreateNewAction();
-    } else {
-      setPermissionNotice(true);
-    }
-  };
 
   // Compute counts for all required indicators
   const total = visibleActions.length;
@@ -131,43 +120,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        {canCreate && (
           <button
-            onClick={() => onNavigateToTab('baskets')}
-            className="px-4 py-2 text-xs font-semibold text-[#1B3B82] bg-white hover:bg-[#EEF3FB] border border-slate-200 rounded-lg transition-colors cursor-pointer"
-          >
-            Ver Bandejas
-          </button>
-          <button
-            onClick={handleNewActionClick}
-            className="px-4 py-2 text-xs font-bold text-white bg-[#F25C05] hover:bg-[#D94E04] rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+            onClick={onCreateNewAction}
+            className="px-4 py-2 text-xs font-bold text-white bg-[#F25C05] hover:bg-[#D94E04] rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 self-start md:self-auto"
           >
             <Plus className="w-4 h-4" />
             <span>Nueva Acción</span>
           </button>
-        </div>
+        )}
       </div>
-
-      {permissionNotice && !canCreate && (
-        <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-start justify-between gap-3 text-xs text-amber-900">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-            <div>
-              <span className="font-bold">Permiso requerido para crear acciones:</span>{' '}
-              El usuario activo (<strong>{currentUser.name}</strong>) no cuenta con el permiso{' '}
-              <em>«Crear nuevas acciones de mejora»</em>. Cambia a un usuario Proponente o Administrador en el menú superior, o habilita este permiso en <strong>Configuración → Roles</strong>.
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setPermissionNotice(false)}
-            className="p-1 text-amber-700 hover:text-amber-950 rounded cursor-pointer"
-            aria-label="Cerrar aviso"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       {/* Primary KPI Metrics Grid (matching screenshot card rhythm) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
@@ -268,14 +230,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <h2 className="text-xs font-bold text-[#1B3B82] uppercase tracking-wider">
             Consulta Rápida por Tipo de Acción
           </h2>
-          <button
-            type="button"
-            onClick={() => onNavigateToTab('actions', 'all')}
-            className="text-xs font-bold text-[#F25C05] hover:text-[#D94E04] inline-flex items-center gap-1 cursor-pointer"
-          >
-            <span>Consultar todas</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">

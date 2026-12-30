@@ -21,9 +21,12 @@ export const SignatureStamp: React.FC<SignatureStampProps> = ({
   const [qrUrl, setQrUrl] = useState<string>('');
 
   const nameToDisplay = signature?.userName || signerName || 'Firma Electrónica';
-  const qrData = signature?.qrPayload || `CARSO|VERIFICACION|${nameToDisplay}|${signature?.signedAt || new Date().toISOString()}`;
+  const qrData = signature
+    ? signature.qrPayload || `CARSO|VERIFICACION|${nameToDisplay}|${signature.signedAt}`
+    : '';
 
   useEffect(() => {
+    if (!qrData) return;
     let isMounted = true;
     QRCode.toDataURL(qrData, {
       width: 110,
@@ -43,6 +46,13 @@ export const SignatureStamp: React.FC<SignatureStampProps> = ({
       isMounted = false;
     };
   }, [qrData]);
+
+  // Sin firma no se muestra sello ni QR: el documento parecería firmado.
+  if (!signature) {
+    return (
+      <div className={`p-2 text-[10px] italic text-slate-500 ${className}`}>Pendiente de firma</div>
+    );
+  }
 
   return (
     <div
