@@ -4,11 +4,13 @@ import type {
   AuditRecord,
   CatalogItem,
   FolioConfig,
+  FolioYear,
   ImprovementAction,
   SystemNotification,
   SystemRole,
   User,
 } from '../src/types';
+import { changeFolioYear } from '../src/services/folioYears';
 import type { DocumentInfo, Dataset, SystemState } from '../src/types/state';
 import { Row, insertRows, run, saveRow, selectRows, transaction } from './database';
 import { insertAction, loadActions, updateAction } from './actionStore';
@@ -113,6 +115,14 @@ async function loadFolioConfig(conn: PoolConnection): Promise<FolioConfig | null
     areaSequences: Object.fromEntries(areas.map((s) => [s.area_code, s.sequence])),
     typeAreaSequences: Object.fromEntries(types.map((s) => [s.sequence_key, s.sequence])),
     formatPattern: r.format_pattern,
+    history: (await selectRows(conn, 'SELECT * FROM folio_year_history ORDER BY year DESC')).map((h) => ({
+      year: h.year,
+      countryCode: h.country_code,
+      prefix: h.prefix,
+      areaSequences: JSON.parse(h.area_sequences),
+      typeAreaSequences: JSON.parse(h.type_area_sequences),
+      closedAt: h.closed_at.toISOString(),
+    })),
   };
 }
 
@@ -464,17 +474,53 @@ async function writeFolioConfig(conn: PoolConnection, c: FolioConfig): Promise<v
     Object.entries(c.typeAreaSequences ?? {}).map(([sequence_key, sequence]) => ({ sequence_key, sequence })));
 }
 
+async function writeFolioHistory(conn: PoolConnection, history: FolioYear[]): Promise<void> {
+  await run(conn, 'DELETE FROM folio_year_history');
+  await insertRows(conn, 'folio_year_history', history.map((h) => ({
+    year: h.year,
+    country_code: h.countryCode,
+    prefix: h.prefix,
+    area_sequences: JSON.stringify(h.areaSequences),
+    type_area_sequences: JSON.stringify(h.typeAreaSequences),
+    closed_at: new Date(h.closedAt),
+  })));
+}
+
 /** Deja constancia de un cambio de configuración. */
 const auditConfig = (conn: PoolConnection, actor: Actor, entity: string, entityId: string, details: string) =>
   addAudit(conn, actor, { action: 'CAMBIAR_CONFIGURACION', entity, entityId, details });
 
-export const saveFolioConfig = (pool: Pool, config: FolioConfig, actor: Actor) =>
+/**
+ * Si cambia el año, los secuenciales recibidos se descartan: el servidor archiva los del año anterior y
+ * empieza en 0. `previousYear` es el año que la persona veía; evita que una pantalla atrasada lo revierta.
+ */
+export const saveFolioConfig = (pool: Pool, config: FolioConfig, previousYear: unknown, actor: Actor) =>
   transaction(pool, async (conn) => {
     await lockFolioConfig(conn);
-    const before = await loadFolioConfig(conn);
-    await writeFolioConfig(conn, config);
+    const before = (await loadFolioConfig(conn))!;
+    if (!/^\d{2}$/.test(String(config.year))) {
+      throw new StoreError(400, 'El año del folio debe tener 2 dígitos.');
+    }
+    if ((previousYear ?? config.year) !== before.year) {
+      throw new StoreError(409, 'Otra persona cambió el año de foliación.');
+    }
+    const prefix = code(config.prefix);
+    const type = (await selectRows(conn, 'SELECT code, is_active FROM action_types'))
+      .find((t) => code(t.code) === prefix);
+    // Un tipo desactivado después de elegirlo no debe impedir guardar el resto de la configuración.
+    if (!type || (!type.is_active && prefix !== code(before.prefix))) {
+      throw new StoreError(400, 'El prefijo del folio debe ser la abreviatura de un tipo de acción activo.');
+    }
+    if (config.year === before.year) {
+      await writeFolioConfig(conn, { ...config, prefix });
+    } else {
+      const next = changeFolioYear(before, config.year);
+      await writeFolioConfig(conn, { ...next, countryCode: config.countryCode, prefix });
+      await writeFolioHistory(conn, next.history!);
+    }
+    const summary = (c: FolioConfig) => JSON.stringify({ ...c, history: undefined });
     await auditConfig(conn, actor, 'FolioConfig', 'folios',
-      `Configuración de folios. Antes: ${JSON.stringify(before)}. Ahora: ${JSON.stringify(await loadFolioConfig(conn))}.`);
+      `Configuración de folios. Antes: ${summary(before)}. Ahora: ${summary((await loadFolioConfig(conn))!)}.`);
   });
 
 export const setAreaSequence = (pool: Pool, areaCode: string, sequence: number, actor: Actor) =>
@@ -617,7 +663,13 @@ export const saveCatalogItem = (pool: Pool, table: Exclude<CatalogTable, 'areas'
 export const saveActionType = (pool: Pool, type: ActionTypeConfig, actor: Actor) =>
   transaction(pool, async (conn) => {
     checkNamed(type);
+    const config = await lockFolioConfig(conn);
+    const [previous] = await selectRows(conn, 'SELECT code FROM action_types WHERE id = ?', [type.id]);
     await saveRow(conn, 'action_types', actionTypeRow(type));
+    // El prefijo elegido en la configuración de folios sigue a su tipo si cambia la abreviatura.
+    if (previous && code(previous.code) === code(config.prefix)) {
+      await run(conn, 'UPDATE folio_config SET prefix = ? WHERE id = 1', [code(type.code)]);
+    }
     await auditConfig(conn, actor, 'action_types', type.id,
       `${describeItem(type)} Formato ${type.documentCode} ${type.documentRevision}.`);
   });
@@ -676,7 +728,7 @@ export const markNotificationRead = (pool: Pool, id: string, userId: string) =>
 // --- Carga inicial / importación ---
 const DATA_TABLES = [
   'notifications', 'audit_logs', 'actions', 'document_info', 'folio_type_area_sequences',
-  'folio_area_sequences', 'folio_config', 'action_types', 'benefit_types', 'sites', 'areas',
+  'folio_area_sequences', 'folio_year_history', 'folio_config', 'action_types', 'benefit_types', 'sites', 'areas',
   'processes', 'users', 'roles',
 ];
 

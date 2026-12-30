@@ -281,6 +281,7 @@ export const INITIAL_FOLIO_CONFIG: FolioConfig = {
     'AM::LG': 0,
   },
   formatPattern: '[PAÍS]-[ÁREA]-[TIPO]-[AÑO]-[SECUENCIAL]',
+  history: [],
 };
 
 export const INITIAL_DOCUMENT_INFO = {

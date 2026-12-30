@@ -348,6 +348,16 @@ export interface CatalogItem {
   order?: number;
 }
 
+/** Foliación de un año que ya no está en uso. */
+export interface FolioYear {
+  year: string;
+  countryCode: string;
+  prefix: string;
+  areaSequences: Record<string, number>;
+  typeAreaSequences: Record<string, number>;
+  closedAt: string;
+}
+
 export interface FolioConfig {
   countryCode: string;
   areaCode: string;
@@ -357,6 +367,7 @@ export interface FolioConfig {
   areaSequences: Record<string, number>; // Secuencial base (AM) por área
   typeAreaSequences?: Record<string, number>; // Secuencial independiente por [TIPO]::[ÁREA] (ej. AP::SI, AC::CO)
   formatPattern: string; // [PAÍS]-[ÁREA]-[TIPO]-[AÑO]-[SECUENCIAL]
+  history?: FolioYear[]; // Años anteriores, del más reciente al más antiguo
 }
 
 export interface AuditRecord {

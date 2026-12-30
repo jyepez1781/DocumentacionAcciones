@@ -76,6 +76,15 @@ PIN anteriores**, que se guardaban legibles.
 Ponga un proxy con HTTPS (por ejemplo Nginx o Caddy) delante de `npm start` y configure `COOKIE_SECURE="true"` y
 `TRUST_PROXY="1"`. Sin HTTPS las contraseñas viajan legibles por la red.
 
+## Cambio de año de los folios
+
+En Configuración > Secuencia de Folios, cuando empieza un año nuevo la pantalla propone sus dos últimos dígitos. El
+cambio se aplica cuando un administrador pulsa **Iniciar año**: hasta entonces los folios siguen con el año anterior.
+Se copia la configuración, los secuenciales empiezan en 0 y el año que se deja queda en el historial. Si se vuelve a un
+año del historial, continúa su numeración.
+
+Si ya tenía la base creada, ejecute `npm run db:migrate` (con Docker se ejecuta solo al iniciar).
+
 ## Formatos de cada tipo de acción
 
 | Tipo | Formato | Recorrido |

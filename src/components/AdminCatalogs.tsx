@@ -8,6 +8,7 @@ import {
   ActionTypeConfig
 } from '../types';
 import { db } from '../services/db';
+import { changeFolioYear, currentFolioYear, usedSequences } from '../services/folioYears';
 import { getActionTypeBadgeClasses } from '../services/actionTypeUtils';
 import { SYSTEM_PERMISSIONS } from '../services/seedData';
 import { generateUUID } from '../services/crypto';
@@ -43,6 +44,13 @@ interface AdminCatalogsProps {
   currentUser: User;
 }
 
+/** Lo guardado, con el año actual ya propuesto si la foliación sigue en uno anterior. */
+const suggestFolioYear = (): FolioConfig => {
+  const config = db.getFolioConfig();
+  const year = currentFolioYear();
+  return year > config.year ? changeFolioYear(config, year) : { ...config };
+};
+
 type CatalogSection = 'tipos_accion' | 'procesos' | 'areas' | 'sedes' | 'beneficios' | 'usuarios' | 'roles' | 'folio' | 'documento';
 
 export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => {
@@ -61,9 +69,20 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
   const [benefitTypes, setBenefitTypes] = useState<CatalogItem[]>(db.getBenefitTypes());
   const [users, setUsers] = useState<User[]>(db.getUsers());
   const [roles, setRoles] = useState<SystemRole[]>(db.getRoles());
-  const [folioConfig, setFolioConfig] = useState<FolioConfig>(db.getFolioConfig());
+  const [folioConfig, setFolioConfig] = useState<FolioConfig>(suggestFolioYear);
+  // Lo guardado; `folioConfig` es el formulario, que puede tener un año sugerido sin guardar.
+  const savedFolio = db.getFolioConfig();
+  const isYearChange = folioConfig.year !== savedFolio.year;
+  const resumesYear = isYearChange && savedFolio.history?.some((h) => h.year === folioConfig.year);
   const [docInfo, setDocInfo] = useState(db.getDocumentInfo());
-  const [selectedFolioTypeCode, setSelectedFolioTypeCode] = useState<string>('AM');
+  const [selectedFolioTypeCode, setSelectedFolioTypeCode] = useState<string>(() =>
+    actionTypes.some((t) => t.code === folioConfig.prefix) ? folioConfig.prefix : 'AM'
+  );
+  const folioPrefixType = actionTypes.find((t) => t.code === folioConfig.prefix);
+  const folioPrefixOptions = actionTypes.filter((t) => t.isActive || t === folioPrefixType);
+  const getFolioSequence = (typeCode: string, areaCode: string): number =>
+    folioConfig.typeAreaSequences?.[`${typeCode}::${areaCode}`] ??
+    (typeCode === 'AM' ? folioConfig.areaSequences?.[areaCode] ?? 0 : 0);
 
   // Action Types modal state
   const [isActionTypeModalOpen, setIsActionTypeModalOpen] = useState(false);
@@ -87,7 +106,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
       setBenefitTypes([...db.getBenefitTypes()]);
       setUsers([...db.getUsers()]);
       setRoles([...db.getRoles()]);
-      setFolioConfig({ ...db.getFolioConfig() });
+      setFolioConfig(suggestFolioYear());
       setDocInfo({ ...db.getDocumentInfo() });
     });
     return () => unsub();
@@ -1112,7 +1131,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
             <span>
-              Cada área requiere una <strong>abreviatura única</strong> usada como segundo bloque del folio (<span className="font-mono font-bold text-orange-700">[PAÍS]-[ÁREA]-{folioConfig.prefix || 'AM'}-{folioConfig.year}-[SECUENCIAL]</span>) y lleva su propia numeración independiente.
+              Cada área requiere una <strong>abreviatura única</strong> usada como segundo bloque del folio (<span className="font-mono font-bold text-orange-700">[PAÍS]-[ÁREA]-[TIPO]-{savedFolio.year}-[SECUENCIAL]</span>) y lleva su propia numeración independiente.
             </span>
           </div>
 
@@ -1131,8 +1150,9 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredAreas.map((a) => {
-                  const currentSeq = folioConfig.areaSequences?.[a.code.toUpperCase()] ?? 0;
-                  const nextFolio = `${folioConfig.countryCode}-${a.code.toUpperCase()}-${folioConfig.prefix || 'AM'}-${folioConfig.year}-${String(currentSeq + 1).padStart(3, '0')}`;
+                  const currentSeq = savedFolio.areaSequences?.[a.code.toUpperCase()] ?? 0;
+                  // areaSequences es la numeración de las acciones de mejora (AM).
+                  const nextFolio = `${savedFolio.countryCode}-${a.code.toUpperCase()}-AM-${savedFolio.year}-${String(currentSeq + 1).padStart(3, '0')}`;
                   return (
                     <tr key={a.id} className="hover:bg-slate-50/50">
                       <td className="p-3 font-mono font-extrabold text-orange-700">{a.code}</td>
@@ -1249,7 +1269,9 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
           onSubmit={(e) => {
             e.preventDefault();
             db.saveFolioConfig(folioConfig);
-            showFeedback('Configuración global y secuenciales por área guardados.');
+            showFeedback(isYearChange
+              ? `Foliación del año 20${folioConfig.year} iniciada. El 20${savedFolio.year} quedó en el historial.`
+              : 'Configuración global y secuenciales por área guardados.');
           }}
           className="space-y-6"
         >
@@ -1260,11 +1282,11 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                   Estructura y Parámetros Globales de Foliación
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  El folio se compone de 5 bloques: País, Abreviatura Única del Área, Tipo (AM), Año y Secuencial independiente por área.
+                  El folio se compone de 5 bloques: País, Abreviatura Única del Área, Abreviatura del Tipo de Acción, Año y Secuencial independiente por área.
                 </p>
               </div>
               <div className="font-mono font-bold text-orange-700 text-sm bg-orange-50 px-3 py-1.5 rounded-lg border border-orange-200 shrink-0">
-                {folioConfig.countryCode}-SI-{folioConfig.prefix || 'AM'}-{folioConfig.year}-{String(folioConfig.areaSequences?.SI ?? 5).padStart(3, '0')}
+                {folioConfig.countryCode}-SI-{folioPrefixType?.code ?? '??'}-{folioConfig.year}-{String(getFolioSequence(folioConfig.prefix, 'SI') + 1).padStart(3, '0')}
               </div>
             </div>
 
@@ -1290,29 +1312,63 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">3. Prefijo Documento:</label>
-                <input
-                  type="text"
-                  maxLength={4}
-                  value={folioConfig.prefix}
-                  onChange={(e) => setFolioConfig({ ...folioConfig, prefix: e.target.value.toUpperCase() })}
-                  className="w-full text-xs p-2 border border-slate-300 rounded font-mono uppercase"
-                />
-                <span className="text-[10px] text-slate-400">Ej. AM (Acción de Mejora)</span>
+                <label htmlFor="folio-prefix" className="block text-xs font-semibold text-slate-700 mb-1">3. Prefijo Documento:</label>
+                <select
+                  id="folio-prefix"
+                  required
+                  value={folioPrefixType?.code ?? ''}
+                  onChange={(e) => {
+                    setFolioConfig({ ...folioConfig, prefix: e.target.value });
+                    setSelectedFolioTypeCode(e.target.value);
+                  }}
+                  className="w-full text-xs p-2 border border-slate-300 rounded bg-white"
+                >
+                  {!folioPrefixType && <option value="" disabled>Seleccione una abreviatura...</option>}
+                  {folioPrefixOptions.map((t) => (
+                    <option key={t.id} value={t.code}>
+                      {t.code} - {t.name}{t.isActive ? '' : ' (inactivo)'}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[10px] text-slate-400">Abreviaturas de Tipos de Acción</span>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">4. Año (2 dígitos):</label>
+                <label htmlFor="folio-year" className="block text-xs font-semibold text-slate-700 mb-1">4. Año (2 dígitos):</label>
                 <input
+                  id="folio-year"
                   type="text"
+                  inputMode="numeric"
+                  required
+                  pattern="[0-9]{2}"
+                  title="Dos dígitos, por ejemplo 26"
                   maxLength={2}
                   value={folioConfig.year}
-                  onChange={(e) => setFolioConfig({ ...folioConfig, year: e.target.value })}
+                  onChange={(e) => {
+                    const year = e.target.value.replace(/\D/g, '');
+                    setFolioConfig({
+                      ...(year.length === 2 ? changeFolioYear(savedFolio, year) : folioConfig),
+                      year,
+                      countryCode: folioConfig.countryCode,
+                      prefix: folioConfig.prefix,
+                    });
+                  }}
                   className="w-full text-xs p-2 border border-slate-300 rounded font-mono"
                 />
-                <span className="text-[10px] text-slate-400">Ej. 26 (2026)</span>
+                <span className="text-[10px] text-slate-400">Año actual: {currentFolioYear()} (20{currentFolioYear()})</span>
               </div>
             </div>
+
+            {isYearChange && folioConfig.year.length === 2 && (
+              <div role="status" className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  La foliación vigente es la del 20{savedFolio.year}. Al guardar, los folios nuevos usarán el año {folioConfig.year}
+                  {resumesYear ? ' y continuarán los secuenciales que ese año ya tenía' : ', con la misma configuración y los secuenciales en 0'}.
+                  {' '}El 20{savedFolio.year} pasará al historial y sus folios no cambian.
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Per-area & per-type sequence table */}
@@ -1343,7 +1399,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                   className="px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer shrink-0"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Guardar Secuencias</span>
+                  <span>{isYearChange ? `Iniciar año ${folioConfig.year}` : 'Guardar Secuencias'}</span>
                 </button>
               </div>
             </div>
@@ -1362,9 +1418,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                 {areas.map((a) => {
                   const code = a.code.toUpperCase();
                   const compositeKey = `${selectedFolioTypeCode}::${code}`;
-                  const seq =
-                    folioConfig.typeAreaSequences?.[compositeKey] ??
-                    (selectedFolioTypeCode === 'AM' ? folioConfig.areaSequences?.[code] ?? 0 : 0);
+                  const seq = getFolioSequence(selectedFolioTypeCode, code);
                   const nextFolio = `${folioConfig.countryCode}-${code}-${selectedFolioTypeCode}-${folioConfig.year}-${String(seq + 1).padStart(3, '0')}`;
                   return (
                     <tr key={a.id} className="hover:bg-slate-50/50">
@@ -1380,6 +1434,8 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                           type="number"
                           min={0}
                           value={seq}
+                          disabled={isYearChange}
+                          title={isYearChange ? 'Guarde el cambio de año para ajustar los secuenciales' : undefined}
                           onChange={(e) => {
                             const val = Math.max(0, parseInt(e.target.value, 10) || 0);
                             setFolioConfig({
@@ -1405,6 +1461,57 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                 })}
               </tbody>
             </table>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+            <div className="p-4 border-b border-slate-200 bg-slate-50">
+              <h4 className="text-xs font-bold text-slate-900 uppercase">Historial de Foliación por Año</h4>
+              <p className="text-[11px] text-slate-500">Último secuencial emitido por tipo de acción y área en cada año anterior.</p>
+            </div>
+            {!savedFolio.history?.length && (
+              <p className="p-4 text-xs text-slate-500">
+                Aún no hay años anteriores. El 20{savedFolio.year} se guardará aquí al cambiar de año.
+              </p>
+            )}
+            {savedFolio.history?.map((h) => {
+              const used = usedSequences(h);
+              return (
+                <details key={h.year} className="border-b border-slate-100 last:border-b-0">
+                  <summary className="p-3 text-xs font-semibold text-slate-800 cursor-pointer hover:bg-slate-50">
+                    Año 20{h.year}
+                    <span className="ml-2 font-normal text-slate-500">
+                      País {h.countryCode} · Prefijo {h.prefix} · Cerrado el {new Date(h.closedAt).toLocaleDateString('es-EC')}
+                    </span>
+                  </summary>
+                  {used.length === 0 ? (
+                    <p className="px-3 pb-3 text-xs text-slate-500">No se emitieron folios.</p>
+                  ) : (
+                    <table className="w-full text-xs text-left">
+                      <thead>
+                        <tr className="border-y border-slate-200 bg-slate-50/70 text-slate-600">
+                          <th className="p-3 font-semibold">Tipo</th>
+                          <th className="p-3 font-semibold">Área</th>
+                          <th className="p-3 font-semibold">Último Secuencial</th>
+                          <th className="p-3 font-semibold">Último Folio</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {used.map(({ type, area, sequence }) => (
+                          <tr key={`${type}::${area}`}>
+                            <td className="p-3 font-mono font-bold">{type}</td>
+                            <td className="p-3 font-mono font-bold text-orange-700">{area}</td>
+                            <td className="p-3 tabular-nums">{sequence}</td>
+                            <td className="p-3 font-mono tabular-nums">
+                              {h.countryCode}-{area}-{type}-{h.year}-{String(sequence).padStart(3, '0')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </details>
+              );
+            })}
           </div>
         </form>
       )}
@@ -1895,7 +2002,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                 />
                 {catalogItemType === 'area' && (
                   <p className="text-[11px] text-slate-500 mt-1">
-                    2 a 6 caracteres alfanuméricos únicos. Se insertará después del país: <span className="font-mono font-bold text-orange-700">{folioConfig.countryCode}-{catCode || 'XX'}-{folioConfig.prefix || 'AM'}-{folioConfig.year}-{String(catSequence + 1).padStart(3, '0')}</span>
+                    2 a 6 caracteres alfanuméricos únicos. Se insertará después del país: <span className="font-mono font-bold text-orange-700">{savedFolio.countryCode}-{catCode || 'XX'}-AM-{savedFolio.year}-{String(catSequence + 1).padStart(3, '0')}</span>
                   </p>
                 )}
               </div>
