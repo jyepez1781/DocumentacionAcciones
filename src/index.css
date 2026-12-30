@@ -27,6 +27,11 @@
     print-color-adjust: exact !important;
   }
 
+  .min-h-screen {
+    min-height: 0 !important;
+    background: #ffffff !important;
+  }
+
   .print\:hidden {
     display: none !important;
   }

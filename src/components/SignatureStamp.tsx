@@ -66,7 +66,7 @@ export const SignatureStamp: React.FC<SignatureStampProps> = ({
       {/* Signature Details / Official Legal Stamp Text */}
       <div className="text-[10px] leading-tight text-slate-800 flex flex-col justify-center min-w-[130px]">
         <div className="text-[8px] text-slate-500 font-mono tracking-tighter uppercase mb-0.5">
-          Validez en FirmaEC / SGAD
+          Firma interna SGAD
         </div>
         <div className="text-[9px] text-slate-600 font-medium">
           Firmado electrónicamente por:
