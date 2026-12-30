@@ -28,6 +28,8 @@ const invalid = (message: string): never => {
   throw new StoreError(400, message);
 };
 
+const words = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
 const plain = <T>(value: T): T => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
 const same = (a: unknown, b: unknown) => isDeepStrictEqual(plain(a), plain(b));
 const TIME_ZONE = 'America/Guayaquil';
@@ -83,7 +85,7 @@ const signaturesOf = (a: ImprovementAction) => [
 function mergeAttachments(current: ActivityAttachment[], incoming: ActivityAttachment[], user: User): ActivityAttachment[] {
   const known = byId(current);
   return incoming.map((file) =>
-    known.get(file.id) ?? { ...file, uploadedAt: new Date().toISOString(), uploadedBy: user.name });
+    known.get(file.id) ?? { id: file.id, name: file.name, size: file.size, uploadedAt: new Date().toISOString(), uploadedBy: user.name });
 }
 
 function applyContent(next: ImprovementAction, incoming: ImprovementAction, user: User): void {
@@ -191,6 +193,7 @@ function applyChangeRequests(ctx: RuleContext, next: ImprovementAction, incoming
       });
     } else if (existing.status === 'pendiente' && request.status !== 'pendiente') {
       if (!policy.canApproveChanges(next, user)) deny('No tiene permiso para resolver solicitudes de cambio.');
+      if (!policy.canResolveChangeRequest(existing, user)) deny('Quien solicita un cambio no puede aprobarlo ni rechazarlo.');
       existing.status = request.status === 'aprobada' ? 'aprobada' : 'rechazada';
       existing.approverId = user.id;
       existing.approverName = user.name;
@@ -256,6 +259,7 @@ function applyStatus(ctx: RuleContext, next: ImprovementAction, incoming: Improv
     const check = policy.canSignStage(next, 'revision', user);
     if (!check.allowed) deny(check.reason!);
     if (to === 'pendiente_autorizacion') {
+      if (!next.section1.signature) deny('El proponente debe firmar la propuesta antes de aprobar la revisión.');
       const now = new Date();
       next.signatureRequests = (next.signatureRequests ?? []).map((r) =>
         r.stage === 'revision' && r.status === 'pendiente' ? { ...r, status: 'firmado', signedAt: now.toISOString() } : r);
@@ -271,6 +275,7 @@ function applyStatus(ctx: RuleContext, next: ImprovementAction, incoming: Improv
       deny('No puede registrar la evaluación: revise su rol y que las actividades estén al 100%.');
     }
     if (!incoming.section6) return invalid('Falta la evaluación de efectividad.');
+    if (!Object.hasOwn(EFFECTIVENESS_STATUS, incoming.section6.result)) return invalid('El resultado de la evaluación no es válido.');
     next.section6 = { ...incoming.section6, verifierName: user.name, verifierSignature: undefined };
   } else {
     deny('Ese cambio de estado no está permitido.');
@@ -280,10 +285,33 @@ function applyStatus(ctx: RuleContext, next: ImprovementAction, incoming: Improv
 
 function appendHistory(next: ImprovementAction, incoming: ImprovementAction, knownCount: number, user: User): void {
   for (const entry of incoming.historyLogs.slice(knownCount)) {
+    // Solo el servidor registra firmas en el historial.
+    if (words(String(entry.action ?? '')).startsWith('firma')) invalid('El historial contiene un registro no válido.');
     next.historyLogs.push({
       date: historyDate(), userName: user.name, action: String(entry.action ?? ''), details: String(entry.details ?? ''),
     });
   }
+}
+
+/** Resume qué partes cambiaron, para la pista de auditoría. */
+export function describeChanges(before: ImprovementAction, after: ImprovementAction): string {
+  const a = contentOf(before);
+  const b = contentOf(after);
+  const parts: Array<[string, unknown, unknown]> = [
+    ['datos generales', [a.title, a.process, a.site, a.tags, a.customData], [b.title, b.process, b.site, b.tags, b.customData]],
+    ['sección 1.0', a.section1, b.section1],
+    ['sección 2.0', a.section2, b.section2],
+    ['sección 3.0', a.section3, b.section3],
+    ['actividades', before.section5.activities, after.section5.activities],
+    ['evaluación', before.section6, after.section6],
+    ['observadores', before.sharedWith, after.sharedWith],
+    ['solicitudes de firma', before.signatureRequests, after.signatureRequests],
+    ['solicitudes de cambio', before.changeRequests, after.changeRequests],
+    ['firma de la propuesta retirada', Boolean(before.section1.signature), Boolean(after.section1.signature)],
+  ];
+  const changed = parts.filter(([, x, y]) => !same(x, y)).map(([name]) => name);
+  if (before.status !== after.status) changed.unshift(`estado ${before.status} a ${after.status}`);
+  return changed.join(', ');
 }
 
 /** Devuelve la acción que se debe guardar, o null si no hay ningún cambio. */

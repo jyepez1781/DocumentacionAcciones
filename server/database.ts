@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import mysql, { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { getDbConfig } from './config';
+import { StoreError } from './errors';
 
 export type Row = Record<string, any>;
 
@@ -8,7 +9,18 @@ export function createPool(): Pool {
   return mysql.createPool({ ...getDbConfig(), connectionLimit: 10 });
 }
 
+/**
+ * El conector convierte los objetos y las listas en fragmentos de SQL. Un valor que llega del
+ * navegador debe ser simple; si no, podría cambiar el sentido de la consulta.
+ */
+function checkSimple(value: unknown): void {
+  if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
+    throw new StoreError(400, 'Algún dato no es válido.');
+  }
+}
+
 export async function selectRows(conn: PoolConnection, sql: string, params: unknown[] = []): Promise<Row[]> {
+  params.forEach(checkSimple);
   const [rows] = await conn.query<RowDataPacket[]>(sql, params);
   return rows;
 }
@@ -21,14 +33,20 @@ export async function run(conn: PoolConnection, sql: string, params: unknown[] =
 export async function insertRows(conn: PoolConnection, table: string, rows: Row[]): Promise<void> {
   if (rows.length === 0) return;
   const columns = Object.keys(rows[0]);
+  for (const row of rows) Object.values(row).forEach(checkSimple);
   await run(conn, 'INSERT INTO ?? (??) VALUES ?', [table, columns, rows.map((r) => columns.map((c) => r[c]))]);
+}
+
+export async function updateRow(conn: PoolConnection, table: string, row: Row, id: string): Promise<void> {
+  [...Object.values(row), id].forEach(checkSimple);
+  await run(conn, 'UPDATE ?? SET ? WHERE id = ?', [table, row, id]);
 }
 
 /** Inserta o actualiza por `id`, sin tocar otra fila si choca una clave única distinta. */
 export async function saveRow(conn: PoolConnection, table: string, row: Row): Promise<void> {
   const existing = await selectRows(conn, 'SELECT id FROM ?? WHERE id = ? FOR UPDATE', [table, row.id]);
   if (existing.length > 0) {
-    await run(conn, 'UPDATE ?? SET ? WHERE id = ?', [table, row, row.id]);
+    await updateRow(conn, table, row, row.id);
   } else {
     await insertRows(conn, table, [row]);
   }

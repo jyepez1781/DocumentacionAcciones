@@ -738,7 +738,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
                       signerName={action.section1.proponentName}
                       stageName="Propuesta"
                     />
-                  ) : !isReadOnlyMode && (db.hasPermission(currentUser, 'crear_acciones') || db.hasPermission(currentUser, 'firmar_electronica') || relation.pendingSignatureStages.includes('propuesta')) ? (
+                  ) : !isReadOnlyMode && db.canBeAskedToSign(currentUser, 'propuesta') ? (
                     <button
                       onClick={() => triggerSignature('propuesta', 'Propuesta de Acción de Mejora', 'Propuesta', action.section1.description)}
                       className="px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -1196,7 +1196,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
                   <strong>Justificación:</strong> {req.justification}
                 </div>
 
-                {req.status === 'pendiente' && canApproveChanges && (
+                {req.status === 'pendiente' && canApproveChanges && db.canResolveChangeRequest(req, currentUser) && (
                   <div className="pt-2 border-t border-slate-100 flex justify-end gap-2">
                     <button
                       onClick={() => handleApproveChangeRequest(req.id)}

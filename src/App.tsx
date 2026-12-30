@@ -121,9 +121,10 @@ export default function App({ onOpenAccount, onLogout }: AppProps) {
     db.saveAction(newAction, `Nueva acción creada con folio ${newAction.folio}`);
     setIsCreatingAction(false);
     setSelectedAction(newAction);
-    if (sendToReview) {
+    const reviewerIds = sendToReview ? (newAction.signatureRequests ?? []).map((r) => r.userId) : [];
+    for (const userId of reviewerIds) {
       db.addNotification({
-        userId: 'all',
+        userId,
         title: 'Acción Enviada a Revisión',
         message: `La acción ${newAction.folio} fue enviada a revisión técnica.`,
         actionFolio: newAction.folio,

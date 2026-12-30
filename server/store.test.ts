@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { scryptSync } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
@@ -14,6 +15,7 @@ import { createPool, migrate, transaction } from './database';
 import { createApp } from './app';
 import { datasetFromBrowserExport, initialDataset } from './dataset';
 import * as store from './store';
+import { SnapshotPolicy } from '../src/services/accessPolicy';
 
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 let pool: Pool;
@@ -45,7 +47,7 @@ before(async () => {
   await migrate();
   pool = createPool();
   await store.loadDataset(pool, initialDataset(), true);
-  server = createApp(pool, { allowDemoReset: false }).listen(0, '127.0.0.1');
+  server = createApp(pool, { allowDemoReset: false, contentSecurityPolicy: true }).listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const issued = await store.issuePasswords(pool, null);
@@ -75,6 +77,8 @@ test('los datos iniciales se recuperan idénticos', async () => {
   for (const list of [expected.notifications, actual.notifications]) {
     list.forEach((n) => { n.createdAt = ''; });
   }
+  // La preparación de las pruebas agregó los ingresos y cambios de contraseña de cada usuario.
+  actual.auditLogs = actual.auditLogs.filter((l) => !['INICIAR_SESION', 'CAMBIAR_CREDENCIALES'].includes(l.action));
   assert.deepEqual(actual, expected);
 });
 
@@ -125,7 +129,8 @@ test('una edición guarda todas las secciones y queda auditada', async () => {
   assert.ok(comment.createdAt > '2026');
   assert.equal(saved.action.changeRequests.at(-1)!.requesterId, 'user-admin');
   const { auditLogs } = await state();
-  assert.equal(auditLogs[0].details, 'Edición de prueba');
+  // El servidor agrega al resumen lo que realmente cambió.
+  assert.equal(auditLogs[0].details, 'Edición de prueba [Cambios: actividades, solicitudes de cambio]');
   assert.equal(auditLogs[0].userId, 'user-admin');
 });
 
@@ -206,6 +211,62 @@ test('la cookie está protegida y otro sitio no puede usar la sesión', async ()
   assert.match(res.cookie!, /SameSite=Strict/);
   const crossSite = await callAs('admin', 'POST', '/folios', {}, { 'Sec-Fetch-Site': 'cross-site' });
   assert.equal(crossSite.status, 403);
+});
+
+test('el bloqueo no se pierde al reiniciar y una contraseña temporal lo levanta', async () => {
+  const email = 'roberto.sanchez@carso.com';
+  await Promise.all(Array.from({ length: 9 }, () => login('x', email, 'equivocada')));
+  // Otra instancia del servidor equivale a reiniciarlo: no comparte memoria con la primera.
+  const other = createPool();
+  const { login: freshLogin } = await import(`./auth?reinicio=${Date.now()}`);
+  await assert.rejects(freshLogin(other, { email, password: PASSWORD }, '127.0.0.1'), { status: 429 });
+  await other.end();
+  assert.ok((await state()).auditLogs.some((l) => l.action === 'INGRESO_BLOQUEADO' && l.userId === 'user-roberto'));
+  const { temporaryPassword } = (await call('POST', '/users/user-roberto/password-reset', {})).body;
+  assert.equal((await login('roberto', email, temporaryPassword)).status, 200);
+  const res = await callAs('roberto', 'PUT', '/auth/credentials', { currentPassword: temporaryPassword, newPassword: PASSWORD });
+  assert.equal(res.status, 200);
+});
+
+test('un hash de la versión anterior sirve para entrar y se reemplaza', async () => {
+  const salt = Buffer.alloc(16, 7);
+  const key = scryptSync(PASSWORD, salt, 32, { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  await pool.query('UPDATE user_credentials SET password_hash = ? WHERE user_id = ?',
+    [`scrypt$${salt.toString('base64')}$${key.toString('base64')}`, 'user-carlos']);
+  assert.equal((await login('x', 'carlos.mendoza@carso.com', 'equivocada')).status, 401);
+  assert.equal((await login('x', 'carlos.mendoza@carso.com', PASSWORD)).status, 200);
+  const [rows] = await pool.query<any[]>("SELECT password_hash FROM user_credentials WHERE user_id = 'user-carlos'");
+  assert.match(rows[0].password_hash, /^scrypt-p3\$/);
+  assert.equal((await login('x', 'carlos.mendoza@carso.com', PASSWORD)).status, 200);
+});
+
+test('una contraseña temporal vence', async () => {
+  const { temporaryPassword } = (await call('POST', '/users/user-roberto/password-reset', {})).body;
+  await pool.query("UPDATE user_credentials SET updated_at = NOW() - INTERVAL 9 DAY WHERE user_id = 'user-roberto'");
+  assert.equal((await login('x', 'roberto.sanchez@carso.com', temporaryPassword)).status, 403);
+  const again = (await call('POST', '/users/user-roberto/password-reset', {})).body.temporaryPassword;
+  assert.equal((await login('roberto', 'roberto.sanchez@carso.com', again)).status, 200);
+  const change = (newPassword: string) =>
+    callAs('roberto', 'PUT', '/auth/credentials', { currentPassword: again, newPassword });
+  for (const weak of ['1234567890', 'aaaaaaaaaa', 'Contraseña2026', 'roberto.sanchez1']) {
+    assert.equal((await change(weak)).status, 400, weak);
+  }
+  assert.equal((await change(PASSWORD)).status, 200);
+});
+
+test('las respuestas llevan las cabeceras de protección', async () => {
+  const { headers } = await fetch(`${url}/api/auth/session`);
+  assert.match(headers.get('content-security-policy')!, /frame-ancestors 'none'/);
+  assert.equal(headers.get('x-content-type-options'), 'nosniff');
+});
+
+test('un objeto en lugar de un texto no altera las consultas', async () => {
+  const results = [
+    await call('POST', '/folios', { country: 'ECU', area: 'SI', actionTypeId: { id: 1 } }),
+    await call('POST', '/notifications', { id: 'n-x', userId: 'user-ana', title: 't', message: 'm', type: 'info', actionFolio: { folio: 1 } }),
+    await call('POST', '/folios', { country: 'ECU', area: 'NOEXISTE', actionTypeId: 'mejora' }),
+  ];
+  assert.deepEqual(results.map((r) => r.status), [400, 400, 400]);
 });
 
 test('contraseña temporal: obliga a cambiarla, cierra las sesiones y no la ve otro rol', async () => {
@@ -345,6 +406,50 @@ test('editar una propuesta firmada obliga a firmarla de nuevo', async () => {
   assert.equal((await sign('carlos', id, 'propuesta')).status, 200);
   assert.equal((await edit('maria', id, (a) => { a.section2.description = 'Cambio'; })).status, 200);
   assert.equal((await read(id)).action.section1.signature, undefined);
+});
+
+test('solo firma quien tiene el permiso y la revisión exige la propuesta firmada', async () => {
+  const id = await seedAction('revision-1', (a) => {
+    a.status = 'enviado_revision';
+    a.section1.signature = undefined;
+    a.signatureRequests = [{
+      id: 'r-1', stage: 'propuesta', userId: 'user-ana', userName: 'x', userJobTitle: 'x', userDepartment: 'x',
+      requestedByUserId: 'user-maria', requestedByUserName: 'x', requestedAt: new Date().toISOString(), status: 'pendiente',
+    }];
+  });
+  // Que se le pida la firma no reemplaza al permiso.
+  assert.equal((await sign('ana', id, 'propuesta')).status, 403);
+  const approve = (a: ImprovementAction) => { a.status = 'pendiente_autorizacion'; };
+  assert.equal((await edit('admin', id, approve)).status, 403);
+  assert.equal((await sign('maria', id, 'propuesta')).status, 200);
+  assert.equal((await edit('admin', id, approve)).status, 200);
+  // Una firma no se puede simular en el historial.
+  assert.equal((await edit('maria', id, (a) => {
+    a.title = 'x';
+    a.historyLogs.push({ date: '', userName: '', action: 'Firma Electrónica: Autorizado', details: '' });
+  })).status, 403);
+  const draft = await seedAction('borrador-6', () => {});
+  assert.equal((await edit('maria', draft, (a) => {
+    a.title = 'x';
+    a.historyLogs.push({ date: '', userName: '', action: 'Firma Electrónica: Autorizado', details: '' });
+  })).status, 400);
+});
+
+test('el acceso por nombre o departamento exige palabras completas', async () => {
+  const { roles, areas, users, actions } = await state();
+  const policy = new SnapshotPolicy(roles, areas);
+  const luisa = users.find((u) => u.id === 'user-luisa')!;
+  const action = plain(actions.find((a) => a.folio === 'ECU-SI-AM-26-005')!);
+  Object.assign(action, { sharedWith: [], signatureRequests: [] });
+  const canView = (responsible: string, user = luisa) => {
+    action.section5.activities = [{ responsible } as any];
+    return policy.getActionRelationForUser(action, user).canView;
+  };
+  assert.equal(canView('Luisa Paredes'), true);
+  assert.equal(canView('a'), false);
+  assert.equal(canView('Mariana', { ...luisa, name: 'ANA' }), false);
+  // "Marketing" contiene "ti", pero no es Sistemas.
+  assert.equal(canView('x', { ...luisa, department: 'Marketing', departmentCode: undefined }), false);
 });
 
 test('un observador no puede cambiar nada y se le puede retirar el acceso', async () => {
