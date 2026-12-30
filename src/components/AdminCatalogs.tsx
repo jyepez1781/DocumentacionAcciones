@@ -44,13 +44,6 @@ interface AdminCatalogsProps {
   currentUser: User;
 }
 
-/** Lo guardado, con el año actual ya propuesto si la foliación sigue en uno anterior. */
-const suggestFolioYear = (): FolioConfig => {
-  const config = db.getFolioConfig();
-  const year = currentFolioYear();
-  return year > config.year ? changeFolioYear(config, year) : { ...config };
-};
-
 type CatalogSection = 'tipos_accion' | 'procesos' | 'areas' | 'sedes' | 'beneficios' | 'usuarios' | 'roles' | 'folio' | 'documento';
 
 export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => {
@@ -69,10 +62,11 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
   const [benefitTypes, setBenefitTypes] = useState<CatalogItem[]>(db.getBenefitTypes());
   const [users, setUsers] = useState<User[]>(db.getUsers());
   const [roles, setRoles] = useState<SystemRole[]>(db.getRoles());
-  const [folioConfig, setFolioConfig] = useState<FolioConfig>(suggestFolioYear);
-  // Lo guardado; `folioConfig` es el formulario, que puede tener un año sugerido sin guardar.
+  const [folioConfig, setFolioConfig] = useState<FolioConfig>(db.getFolioConfig());
+  // Lo guardado; `folioConfig` es el formulario, que puede tener otro año sin guardar.
   const savedFolio = db.getFolioConfig();
   const isYearChange = folioConfig.year !== savedFolio.year;
+  const isPastYear = folioConfig.year.length === 2 && folioConfig.year < currentFolioYear();
   const resumesYear = isYearChange && savedFolio.history?.some((h) => h.year === folioConfig.year);
   const [docInfo, setDocInfo] = useState(db.getDocumentInfo());
   const [selectedFolioTypeCode, setSelectedFolioTypeCode] = useState<string>(() =>
@@ -106,7 +100,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
       setBenefitTypes([...db.getBenefitTypes()]);
       setUsers([...db.getUsers()]);
       setRoles([...db.getRoles()]);
-      setFolioConfig(suggestFolioYear());
+      setFolioConfig({ ...db.getFolioConfig() });
       setDocInfo({ ...db.getDocumentInfo() });
     });
     return () => unsub();
@@ -1355,11 +1349,16 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                   }}
                   className="w-full text-xs p-2 border border-slate-300 rounded font-mono"
                 />
-                <span className="text-[10px] text-slate-400">Año actual: {currentFolioYear()} (20{currentFolioYear()})</span>
+                <span className="text-[10px] text-slate-400">Cambia solo cada 1 de enero</span>
               </div>
             </div>
 
-            {isYearChange && folioConfig.year.length === 2 && (
+            {isPastYear && (
+              <p role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700">
+                El año no puede ser anterior al actual ({currentFolioYear()}). Los años anteriores están en el historial.
+              </p>
+            )}
+            {isYearChange && !isPastYear && folioConfig.year.length === 2 && (
               <div role="status" className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <span>
@@ -1396,7 +1395,8 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                 </select>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer shrink-0"
+                  disabled={isPastYear}
+                  className="px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer shrink-0"
                 >
                   <Save className="w-4 h-4" />
                   <span>{isYearChange ? `Iniciar año ${folioConfig.year}` : 'Guardar Secuencias'}</span>

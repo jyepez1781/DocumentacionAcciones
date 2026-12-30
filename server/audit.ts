@@ -44,3 +44,15 @@ export async function addAudit(conn: PoolConnection, { userId, ip }: Actor, entr
   await insertRows(conn, 'audit_logs', [auditRow(record)]);
   return record;
 }
+
+/** Registra un cambio que la aplicación hace sola, sin una persona que lo pida. */
+export const addSystemAudit = (conn: PoolConnection, entry: AuditEntry): Promise<void> =>
+  insertRows(conn, 'audit_logs', [auditRow({
+    id: `aud-${randomUUID()}`,
+    timestamp: new Date().toISOString(),
+    userId: 'sistema',
+    userName: 'Sistema',
+    userRole: 'sistema',
+    ...entry,
+    ipAddress: '-',
+  })]);

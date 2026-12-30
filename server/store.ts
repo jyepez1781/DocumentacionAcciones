@@ -10,13 +10,13 @@ import type {
   SystemRole,
   User,
 } from '../src/types';
-import { changeFolioYear } from '../src/services/folioYears';
+import { changeFolioYear, currentFolioYear, folioClock } from '../src/services/folioYears';
 import type { DocumentInfo, Dataset, SystemState } from '../src/types/state';
 import { Row, insertRows, run, saveRow, selectRows, transaction } from './database';
 import { insertAction, loadActions, updateAction } from './actionStore';
 import { SnapshotPolicy } from '../src/services/accessPolicy';
 import { RuleContext, SignatureInput, applySignature, applyUpdate, checkShape, describeChanges, prepareNew } from './actionRules';
-import { Actor, addAudit, auditRow } from './audit';
+import { Actor, addAudit, addSystemAudit, auditRow } from './audit';
 import { createTemporaryPassword } from './auth';
 import { StoreError } from './errors';
 
@@ -293,6 +293,8 @@ function checkVersion(current: { action: ImprovementAction; version: number } | 
 
 const reload = async (conn: PoolConnection, id: string) => (await loadActions(conn, id)).actions[0];
 
+const YEAR_CHANGE_GRACE_MS = 10 * 60_000;
+
 /** El folio de una acción nueva debe venir de `reserveFolio`, o derivar del de su acción de origen. */
 async function checkNewFolio(conn: PoolConnection, action: ImprovementAction, parent?: ImprovementAction): Promise<void> {
   const invalid = new StoreError(400, 'El folio de la acción no es válido.');
@@ -302,13 +304,17 @@ async function checkNewFolio(conn: PoolConnection, action: ImprovementAction, pa
     return;
   }
   const [type] = await selectRows(conn, 'SELECT code FROM action_types WHERE id = ?', [action.actionType]);
-  const [config] = await selectRows(conn, 'SELECT year FROM folio_config WHERE id = 1');
+  const config = await loadFolioConfig(conn);
   if (!type || !config) throw invalid;
-  const [reserved] = await selectRows(conn,
-    'SELECT sequence FROM folio_type_area_sequences WHERE sequence_key = ?', [`${type.code}::${action.area}`]);
-  const prefix = `${action.country}-${action.area}-${type.code}-${config.year}-`;
-  const tail = action.folio.startsWith(prefix) ? action.folio.slice(prefix.length) : '';
-  if (!/^\d{3,}$/.test(tail) || Number(tail) < 1 || Number(tail) > (reserved?.sequence ?? 0)) throw invalid;
+  // El folio pudo reservarse justo antes de la medianoche en que cambió el año.
+  const justClosed = config.history!.filter((h) => folioClock.now().getTime() - Date.parse(h.closedAt) < YEAR_CHANGE_GRACE_MS);
+  const valid = [config, ...justClosed].some(({ year, typeAreaSequences }) => {
+    const prefix = `${action.country}-${action.area}-${type.code}-${year}-`;
+    const tail = action.folio.startsWith(prefix) ? action.folio.slice(prefix.length) : '';
+    return /^\d{3,}$/.test(tail) && Number(tail) >= 1
+      && Number(tail) <= (typeAreaSequences?.[`${type.code}::${action.area}`] ?? 0);
+  });
+  if (!valid) throw invalid;
 }
 
 /** `baseVersion` es la versión que el usuario tenía al editar; null si la acción es nueva. */
@@ -401,10 +407,32 @@ export function deleteDraftAction(pool: Pool, id: string, userId: string, ip: st
 }
 
 // --- Folios ---
+/**
+ * Bloquea la configuración y, si empezó otro año, inicia su foliación. Como todo cambio de folios pasa por
+ * aquí, el año se actualiza aunque la aplicación haya estado apagada a la medianoche.
+ */
 async function lockFolioConfig(conn: PoolConnection): Promise<Row> {
-  const [config] = await selectRows(conn, 'SELECT * FROM folio_config WHERE id = 1 FOR UPDATE');
+  const readLocked = async () =>
+    (await selectRows(conn, 'SELECT * FROM folio_config WHERE id = 1 FOR UPDATE'))[0];
+  const config = await readLocked();
   if (!config) throw new StoreError(503, 'La base de datos no tiene los datos iniciales.');
-  return config;
+  const year = currentFolioYear();
+  if (config.year >= year) return config;
+
+  const next = changeFolioYear((await loadFolioConfig(conn))!, year);
+  await writeFolioConfig(conn, next);
+  await writeFolioHistory(conn, next.history!);
+  await addSystemAudit(conn, {
+    action: 'CAMBIAR_CONFIGURACION', entity: 'FolioConfig', entityId: 'folios',
+    details: `Cambio automático del año de foliación: de ${config.year} a ${year}.`,
+  });
+  return readLocked();
+}
+
+/** Inicia la foliación del año en curso si todavía no se hizo. */
+export async function updateFolioYear(pool: Pool): Promise<void> {
+  const [rows] = await pool.query<any[]>('SELECT year FROM folio_config WHERE id = 1');
+  if (rows.length > 0 && rows[0].year < currentFolioYear()) await transaction(pool, lockFolioConfig);
 }
 
 const setAreaSeq = (conn: PoolConnection, area: string, sequence: number) =>
@@ -502,7 +530,10 @@ export const saveFolioConfig = (pool: Pool, config: FolioConfig, previousYear: u
       throw new StoreError(400, 'El año del folio debe tener 2 dígitos.');
     }
     if ((previousYear ?? config.year) !== before.year) {
-      throw new StoreError(409, 'Otra persona cambió el año de foliación.');
+      throw new StoreError(409, 'El año de foliación ya cambió.');
+    }
+    if (config.year < currentFolioYear()) {
+      throw new StoreError(400, 'El año del folio no puede ser anterior al actual.');
     }
     const prefix = code(config.prefix);
     const type = (await selectRows(conn, 'SELECT code, is_active FROM action_types'))
@@ -523,9 +554,10 @@ export const saveFolioConfig = (pool: Pool, config: FolioConfig, previousYear: u
       `Configuración de folios. Antes: ${summary(before)}. Ahora: ${summary((await loadFolioConfig(conn))!)}.`);
   });
 
-export const setAreaSequence = (pool: Pool, areaCode: string, sequence: number, actor: Actor) =>
+export const setAreaSequence = (pool: Pool, areaCode: string, sequence: number, year: unknown, actor: Actor) =>
   transaction(pool, async (conn) => {
-    await lockFolioConfig(conn);
+    const config = await lockFolioConfig(conn);
+    if ((year ?? config.year) !== config.year) throw new StoreError(409, 'El año de foliación ya cambió.');
     const value = Math.max(0, Math.floor(sequence));
     await setAreaSeq(conn, code(areaCode), value);
     await auditConfig(conn, actor, 'FolioConfig', code(areaCode), `Secuencial de folios del área ${code(areaCode)}: ${value}.`);

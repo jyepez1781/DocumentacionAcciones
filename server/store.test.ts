@@ -15,12 +15,16 @@ import { createPool, migrate, transaction } from './database';
 import { createApp } from './app';
 import { datasetFromBrowserExport, initialDataset } from './dataset';
 import * as store from './store';
+import { folioClock } from '../src/services/folioYears';
 import { SnapshotPolicy } from '../src/services/accessPolicy';
 
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 let pool: Pool;
 let server: Server;
 let url: string;
+
+// Los datos de demostración son de 2026: las pruebas no deben depender del año en que se ejecutan.
+folioClock.now = () => new Date('2026-06-15T12:00:00Z');
 
 const PASSWORD = 'clave-de-prueba';
 const PIN = '4826';
@@ -247,6 +251,52 @@ test('al cambiar de año se archiva el anterior y el secuencial empieza en 0', a
   assert.equal(await save({ year: '27', previousYear: '26' }), 200);
   assert.equal(await reserve(), 'ECU-SI-AM-27-002');
   assert.equal(await save({ year: '26', previousYear: '27' }), 200);
+});
+
+test('el año cambia solo a la medianoche de Ecuador, aunque nadie use la aplicación', async () => {
+  const now = folioClock.now;
+  const { folioConfig, auditLogs } = await state();
+  const read = async () => (await call('GET', '/state')).body.folioConfig;
+  const base = plain(initialDataset().actions.find((a) => a.folio === 'ECU-SI-AM-26-005')!);
+  const reserve = async () =>
+    (await call('POST', '/folios', { country: 'ECU', area: 'SI', actionTypeId: 'mejora' })).body.folio;
+  try {
+    // En UTC ya es 2028, pero en Ecuador faltan minutos: pasa de 26 a 27, no a 28.
+    folioClock.now = () => new Date('2028-01-01T04:59:00Z');
+    const last = await reserve();
+    assert.match(last, /^ECU-SI-AM-27-/);
+    assert.equal((await read()).year, '27');
+
+    // Varias solicitudes a la vez cambian el año una sola vez.
+    folioClock.now = () => new Date('2028-01-01T05:00:00Z');
+    const folios = (await Promise.all([reserve(), reserve(), reserve(), read()])).slice(0, 3).sort();
+    assert.deepEqual(folios, ['ECU-SI-AM-28-001', 'ECU-SI-AM-28-002', 'ECU-SI-AM-28-003']);
+    const after = await read();
+    assert.equal(after.year, '28');
+    assert.equal(after.prefix, folioConfig.prefix);
+    assert.deepEqual(after.history.map((h: any) => h.year), ['27', '26']);
+    assert.equal((await state()).auditLogs.length, auditLogs.length + 2);
+
+    // El folio reservado justo antes de la medianoche todavía se puede usar; después ya no.
+    const draft = (folio: string) => ({
+      ...base, id: `action-${folio.toLowerCase()}`, folio, area: 'SI', country: 'ECU', actionType: 'mejora', status: 'borrador',
+      signatureRequests: [], sharedWith: [],
+    });
+    const create = async (folio: string) =>
+      (await call('PUT', `/actions/${draft(folio).id}`, { action: draft(folio), baseVersion: null, summary: '' })).status;
+    folioClock.now = () => new Date('2028-01-01T06:00:00Z');
+    assert.equal(await create(last), 400);
+    folioClock.now = () => new Date('2028-01-01T05:01:00Z');
+    assert.equal(await create(last), 200);
+
+    // No se puede volver a un año pasado ni guardar secuenciales vistos en él.
+    assert.equal((await call('PUT', '/folio-config', { ...after, year: '26', previousYear: '28' })).status, 400);
+    assert.equal((await call('PUT', '/folio-config', folioConfig)).status, 409);
+    assert.equal((await call('PUT', '/folio-config/areas/SI', { sequence: 5, year: '26' })).status, 409);
+  } finally {
+    folioClock.now = now;
+    await call('PUT', '/folio-config', { ...(await state()).folioConfig, year: '26', previousYear: '28' });
+  }
 });
 
 test('sin sesión no se entrega ni se cambia nada', async () => {
