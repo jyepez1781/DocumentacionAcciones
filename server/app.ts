@@ -139,6 +139,7 @@ export function createApp(pool: Pool, options: AppOptions) {
   const administration = allow('administrar_usuarios');
 
   api.get('/state', handle(async (_req, session) => {
+    await store.updateFolioYear(pool);
     const state = await store.loadStateFor(pool, session.userId);
     if (!state) throw new StoreError(503, 'La base de datos está vacía. Ejecute "npm run db:seed" o "npm run db:import".');
     return state;
@@ -171,7 +172,7 @@ export function createApp(pool: Pool, options: AppOptions) {
   }));
   api.put('/folio-config/areas/:code', catalogs, handle(async (req, session) => {
     if (!Number.isFinite(req.body?.sequence)) throw new StoreError(400, 'El secuencial no es válido.');
-    await store.setAreaSequence(pool, req.params.code, req.body.sequence, actor(req, session));
+    await store.setAreaSequence(pool, req.params.code, req.body.sequence, req.body.year, actor(req, session));
   }));
   api.put('/document-info', catalogs, handle(async (req, session) => {
     await store.saveDocumentInfo(pool, req.body ?? {}, actor(req, session));

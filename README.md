@@ -78,10 +78,9 @@ Ponga un proxy con HTTPS (por ejemplo Nginx o Caddy) delante de `npm start` y co
 
 ## Cambio de año de los folios
 
-En Configuración > Secuencia de Folios, cuando empieza un año nuevo la pantalla propone sus dos últimos dígitos. El
-cambio se aplica cuando un administrador pulsa **Iniciar año**: hasta entonces los folios siguen con el año anterior.
-Se copia la configuración, los secuenciales empiezan en 0 y el año que se deja queda en el historial. Si se vuelve a un
-año del historial, continúa su numeración.
+El 1 de enero, a la medianoche de Ecuador, la foliación pasa sola al año nuevo: se copia la configuración, los
+secuenciales empiezan en 0 y el año anterior queda en el historial de Configuración > Secuencia de Folios. Si la
+aplicación estaba apagada, el cambio se hace al volver a usarla. Queda registrado en la auditoría.
 
 Si ya tenía la base creada, ejecute `npm run db:migrate` (con Docker se ejecuta solo al iniciar).
 

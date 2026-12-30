@@ -627,7 +627,7 @@ class StorageEngine extends AccessPolicy {
       [normalized]: Math.max(0, Math.floor(sequence)),
     };
     this.cache.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(config));
-    this.send('PUT', `/folio-config/areas/${seg(normalized)}`, { sequence });
+    this.send('PUT', `/folio-config/areas/${seg(normalized)}`, { sequence, year: config.year });
     this.notify();
   }
 

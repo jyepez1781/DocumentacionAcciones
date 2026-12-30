@@ -1,13 +1,20 @@
 import type { FolioConfig, FolioYear } from '../types';
 
+/** El año cambia a la medianoche de Ecuador, sin importar la zona horaria del servidor o del navegador. */
+const FOLIO_TIME_ZONE = 'America/Guayaquil';
+
+/** Las pruebas la reemplazan para simular otra fecha. */
+export const folioClock = { now: () => new Date() };
+
 /** Los dos últimos dígitos del año en curso. */
-export const currentFolioYear = (): string => String(new Date().getFullYear()).slice(-2);
+export const currentFolioYear = (): string =>
+  new Intl.DateTimeFormat('en-US', { timeZone: FOLIO_TIME_ZONE, year: 'numeric' }).format(folioClock.now()).slice(-2);
 
 /**
  * Cambia el año de foliación. El año que se deja pasa al historial. Un año nuevo copia la configuración
  * con los secuenciales en 0; uno que ya está en el historial retoma los suyos para no repetir folios.
  */
-export function changeFolioYear(config: FolioConfig, year: string, closedAt = new Date().toISOString()): FolioConfig {
+export function changeFolioYear(config: FolioConfig, year: string, closedAt = folioClock.now().toISOString()): FolioConfig {
   if (year === config.year) return config;
   const history = config.history ?? [];
   const resumed = history.find((h) => h.year === year);
