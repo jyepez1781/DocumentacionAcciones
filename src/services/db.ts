@@ -28,6 +28,7 @@ import {
   INITIAL_DOCUMENT_INFO,
   INITIAL_AUDIT_LOGS,
 } from './seedData';
+import { changeFolioYear } from './folioYears';
 import { generateUUID } from './crypto';
 import { ApiError, api } from './api';
 import { AccessPolicy } from './accessPolicy';
@@ -690,6 +691,7 @@ class StorageEngine extends AccessPolicy {
         areaSequences,
         typeAreaSequences: { ...(parsed.typeAreaSequences || {}) },
         formatPattern: parsed.formatPattern || INITIAL_FOLIO_CONFIG.formatPattern,
+        history: parsed.history ?? [],
       };
     } catch {
       return INITIAL_FOLIO_CONFIG;
@@ -697,8 +699,13 @@ class StorageEngine extends AccessPolicy {
   }
 
   public saveFolioConfig(config: FolioConfig): void {
-    this.cache.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(config));
-    this.send('PUT', '/folio-config', config);
+    // Al cambiar de año, el servidor también archiva el anterior y reinicia los secuenciales.
+    const saved = this.getFolioConfig();
+    const next = config.year === saved.year ? config : {
+      ...changeFolioYear(saved, config.year), countryCode: config.countryCode, prefix: config.prefix,
+    };
+    this.cache.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(next));
+    this.send('PUT', '/folio-config', { ...next, history: undefined, previousYear: saved.year });
     this.notify();
   }
 

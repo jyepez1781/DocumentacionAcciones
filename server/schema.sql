@@ -151,6 +151,16 @@ CREATE TABLE IF NOT EXISTS folio_type_area_sequences (
   sequence INT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Los secuenciales de cada año que dejó de usarse; el año vigente está en las tablas anteriores
+CREATE TABLE IF NOT EXISTS folio_year_history (
+  year VARCHAR(10) NOT NULL PRIMARY KEY,
+  country_code VARCHAR(20) NOT NULL,
+  prefix VARCHAR(20) NOT NULL,
+  area_sequences LONGTEXT NOT NULL,
+  type_area_sequences LONGTEXT NOT NULL,
+  closed_at DATETIME(3) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS document_info (
   id TINYINT NOT NULL PRIMARY KEY,
   document_code VARCHAR(50) NOT NULL,

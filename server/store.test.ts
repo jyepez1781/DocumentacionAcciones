@@ -213,6 +213,42 @@ test('el prefijo del folio debe ser la abreviatura de un tipo de acción', async
   assert.equal(await savePrefix(folioConfig.prefix), 200);
 });
 
+test('al cambiar de año se archiva el anterior y el secuencial empieza en 0', async () => {
+  const { folioConfig, actions } = await state();
+  const save = async (body: object) => (await call('PUT', '/folio-config', { ...(await state()).folioConfig, ...body })).status;
+  const reserve = async () =>
+    (await call('POST', '/folios', { country: 'ECU', area: 'SI', actionTypeId: 'mejora' })).body.folio;
+  const last = folioConfig.typeAreaSequences!['AM::SI'];
+
+  assert.equal(await save({ year: '2027', previousYear: '26' }), 400);
+  assert.equal(await save({ year: '27', previousYear: '26' }), 200);
+  const next = (await state()).folioConfig;
+  assert.equal(next.year, '27');
+  assert.equal(next.countryCode, folioConfig.countryCode);
+  assert.equal(next.prefix, folioConfig.prefix);
+  assert.ok(Object.values(next.areaSequences).every((s) => s === 0));
+  assert.deepEqual(next.typeAreaSequences, {});
+  assert.deepEqual(next.history!.map((h) => h.year), ['26']);
+  assert.deepEqual(next.history![0].typeAreaSequences, folioConfig.typeAreaSequences);
+  assert.deepEqual(next.history![0].areaSequences, folioConfig.areaSequences);
+  assert.deepEqual((await state()).actions, actions);
+  assert.equal(await reserve(), 'ECU-SI-AM-27-001');
+
+  // Una pantalla que seguía en el año anterior no lo revierte.
+  assert.equal((await call('PUT', '/folio-config', folioConfig)).status, 409);
+  assert.equal((await call('PUT', '/folio-config', { ...folioConfig, previousYear: '26' })).status, 409);
+
+  // Volver a un año del historial retoma su numeración, y el 27 conserva la suya.
+  assert.equal(await save({ year: '26', previousYear: '27' }), 200);
+  const back = (await state()).folioConfig;
+  assert.deepEqual(back.areaSequences, folioConfig.areaSequences);
+  assert.deepEqual(back.history!.map((h) => h.year), ['27']);
+  assert.equal(await reserve(), `ECU-SI-AM-26-${String(last + 1).padStart(3, '0')}`);
+  assert.equal(await save({ year: '27', previousYear: '26' }), 200);
+  assert.equal(await reserve(), 'ECU-SI-AM-27-002');
+  assert.equal(await save({ year: '26', previousYear: '27' }), 200);
+});
+
 test('sin sesión no se entrega ni se cambia nada', async () => {
   for (const [method, path] of [['GET', '/state'], ['PUT', '/users/user-ana'], ['POST', '/folios'], ['POST', '/demo-reset']]) {
     assert.equal((await callAs(null, method, path, method === 'GET' ? undefined : {})).status, 401);
@@ -659,7 +695,7 @@ test('usuarios, roles, notificaciones y configuración se guardan', async () => 
   assert.equal((await state()).notifications[0].isRead, false);
   await callAs(notifications[0].userId.replace('user-', ''), 'POST', readPath, {});
   await call('PUT', '/document-info', { ...documentInfo, title: 'Título' });
-  await call('PUT', '/folio-config', { ...folioConfig, year: '27' });
+  await call('PUT', '/folio-config', { ...folioConfig, year: '27', previousYear: '26' });
   await call('PUT', `/processes/${processes[0].id}`, { ...processes[0], isActive: false });
   const now = await state();
   assert.deepEqual(now.users.at(-1), user);

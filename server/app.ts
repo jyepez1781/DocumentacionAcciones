@@ -167,7 +167,7 @@ export function createApp(pool: Pool, options: AppOptions) {
   // --- Configuración ---
   api.put('/folio-config', catalogs, handle(async (req, session) => {
     if (!req.body?.areaSequences) throw new StoreError(400, 'La configuración de folios está incompleta.');
-    await store.saveFolioConfig(pool, req.body, actor(req, session));
+    await store.saveFolioConfig(pool, req.body, req.body.previousYear, actor(req, session));
   }));
   api.put('/folio-config/areas/:code', catalogs, handle(async (req, session) => {
     if (!Number.isFinite(req.body?.sequence)) throw new StoreError(400, 'El secuencial no es válido.');
