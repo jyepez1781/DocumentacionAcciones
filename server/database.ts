@@ -1,0 +1,73 @@
+import fs from 'node:fs';
+import mysql, { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
+import { getDbConfig } from './config';
+
+export type Row = Record<string, any>;
+
+export function createPool(): Pool {
+  return mysql.createPool({ ...getDbConfig(), connectionLimit: 10 });
+}
+
+export async function selectRows(conn: PoolConnection, sql: string, params: unknown[] = []): Promise<Row[]> {
+  const [rows] = await conn.query<RowDataPacket[]>(sql, params);
+  return rows;
+}
+
+export async function run(conn: PoolConnection, sql: string, params: unknown[] = []): Promise<ResultSetHeader> {
+  const [result] = await conn.query<ResultSetHeader>(sql, params);
+  return result;
+}
+
+export async function insertRows(conn: PoolConnection, table: string, rows: Row[]): Promise<void> {
+  if (rows.length === 0) return;
+  const columns = Object.keys(rows[0]);
+  await run(conn, 'INSERT INTO ?? (??) VALUES ?', [table, columns, rows.map((r) => columns.map((c) => r[c]))]);
+}
+
+/** Inserta o actualiza por `id`, sin tocar otra fila si choca una clave única distinta. */
+export async function saveRow(conn: PoolConnection, table: string, row: Row): Promise<void> {
+  const existing = await selectRows(conn, 'SELECT id FROM ?? WHERE id = ? FOR UPDATE', [table, row.id]);
+  if (existing.length > 0) {
+    await run(conn, 'UPDATE ?? SET ? WHERE id = ?', [table, row, row.id]);
+  } else {
+    await insertRows(conn, table, [row]);
+  }
+}
+
+export async function transaction<T>(pool: Pool, work: (conn: PoolConnection) => Promise<T>): Promise<T> {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const result = await work(conn);
+    await conn.commit();
+    return result;
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+/** Crea la base (si el usuario tiene permiso) y las tablas que falten. */
+export async function migrate(): Promise<void> {
+  const { database, ...server } = getDbConfig();
+  const conn = await mysql.createConnection(server);
+  try {
+    try {
+      await conn.query('CREATE DATABASE IF NOT EXISTS ?? CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci', [database]);
+    } catch (err: any) {
+      // Sin permiso para crear bases: se continúa si un administrador ya la creó.
+      if (!['ER_DBACCESS_DENIED_ERROR', 'ER_ACCESS_DENIED_ERROR'].includes(err?.code)) throw err;
+    }
+    await conn.query('USE ??', [database]);
+    const schema = fs
+      .readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')
+      .replace(/^\s*--.*$/gm, '');
+    for (const statement of schema.split(';')) {
+      if (statement.trim()) await conn.query(statement);
+    }
+  } finally {
+    await conn.end();
+  }
+}

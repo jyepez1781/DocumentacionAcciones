@@ -47,6 +47,10 @@ export default function App() {
   // Revision trigger so permission changes re-evaluate immediately
   const [, setDbRevision] = useState(0);
 
+  // Errores al guardar en el servidor
+  const [saveError, setSaveError] = useState<string | null>(null);
+  useEffect(() => db.subscribeErrors(setSaveError), []);
+
   // Subscribe to persistent storage updates
   useEffect(() => {
     const syncNotifications = () => {
@@ -63,11 +67,11 @@ export default function App() {
 
       if (selectedAction) {
         const refreshed = db.getActionById(selectedAction.id);
-        if (refreshed) setSelectedAction(refreshed);
+        setSelectedAction(refreshed ?? null);
       }
       if (officialViewAction) {
         const refreshed = db.getActionById(officialViewAction.id);
-        if (refreshed) setOfficialViewAction(refreshed);
+        setOfficialViewAction(refreshed ?? null);
       }
     });
     syncNotifications();
@@ -287,6 +291,19 @@ export default function App() {
           </div>
         </footer>
       </div>
+
+      {/* Aviso de cambio no guardado */}
+      {saveError && (
+        <div
+          role="alert"
+          className="fixed bottom-4 right-4 z-[60] max-w-sm p-4 bg-white border border-rose-300 rounded-xl shadow-xl text-xs text-rose-800 flex items-start gap-3 print:hidden"
+        >
+          <span className="flex-1">{saveError}</span>
+          <button type="button" onClick={() => setSaveError(null)} className="font-bold cursor-pointer">
+            Cerrar
+          </button>
+        </div>
+      )}
 
       {/* Notifications Drawer */}
       <NotificationDrawer

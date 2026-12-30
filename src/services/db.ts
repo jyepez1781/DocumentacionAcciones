@@ -16,22 +16,21 @@ import {
   ActionTypeId,
   ActionTypeConfig
 } from '../types';
-import { 
-  INITIAL_USERS, 
+import {
+  INITIAL_USERS,
   INITIAL_ROLES,
-  SYSTEM_PERMISSIONS,
-  INITIAL_PROCESSES, 
-  INITIAL_AREAS, 
-  INITIAL_SITES, 
-  INITIAL_BENEFIT_TYPES, 
+  INITIAL_PROCESSES,
+  INITIAL_AREAS,
+  INITIAL_SITES,
+  INITIAL_BENEFIT_TYPES,
   INITIAL_ACTION_TYPES,
-  INITIAL_FOLIO_CONFIG, 
-  INITIAL_DOCUMENT_INFO, 
-  OFFICIAL_PDF_ACTION, 
-  ADDITIONAL_ACTIONS, 
-  INITIAL_AUDIT_LOGS 
+  INITIAL_FOLIO_CONFIG,
+  INITIAL_DOCUMENT_INFO,
+  INITIAL_AUDIT_LOGS,
 } from './seedData';
 import { generateUUID } from './crypto';
+import { api } from './api';
+import { SystemState } from '../types/state';
 
 const STORAGE_KEYS = {
   ACTIONS: 'sgam_actions_v1',
@@ -49,16 +48,47 @@ const STORAGE_KEYS = {
   CURRENT_USER: 'sgam_current_user_v1',
 };
 
+/** Copia en memoria de los datos de MySQL, para que las pantallas lean de forma inmediata. */
+class MemoryCache {
+  private items = new Map<string, string>();
+
+  public getItem(key: string): string | null {
+    return this.items.get(key) ?? null;
+  }
+
+  public setItem(key: string, value: string): void {
+    this.items.set(key, value);
+  }
+}
+
+const REFRESH_INTERVAL_MS = 30_000;
+const seg = encodeURIComponent;
+
+/**
+ * Los datos viven en MySQL. Las lecturas salen de la copia en memoria; cada cambio se
+ * aplica primero en ella y se envía al servidor en orden. Si el servidor rechaza un
+ * cambio, se avisa al usuario y se recargan los datos reales.
+ */
 class StorageEngine {
   private listeners: Set<() => void> = new Set();
+  private errorListeners: Set<(message: string) => void> = new Set();
+  private cache = new MemoryCache();
+  private versions: Record<string, number> = {};
 
-  constructor() {
-    this.init();
-  }
+  private queue: Promise<void> = Promise.resolve();
+  private pendingWrites = 0;
+  private writeCount = 0;
+  private queueEpoch = 0;
+  private needsRefresh = false;
 
   public subscribe(callback: () => void): () => void {
     this.listeners.add(callback);
     return () => this.listeners.delete(callback);
+  }
+
+  public subscribeErrors(callback: (message: string) => void): () => void {
+    this.errorListeners.add(callback);
+    return () => this.errorListeners.delete(callback);
   }
 
   private notify() {
@@ -71,115 +101,109 @@ class StorageEngine {
     });
   }
 
-  public init() {
-    if (typeof window === 'undefined') return;
+  // --- SINCRONIZACIÓN CON EL SERVIDOR ---
+  /** Carga inicial; debe completarse antes de mostrar la aplicación. */
+  public async load(): Promise<void> {
+    this.applyState(await api<SystemState>('GET', '/state'));
+  }
 
-    if (!localStorage.getItem(STORAGE_KEYS.ACTIONS)) {
-      localStorage.setItem(
-        STORAGE_KEYS.ACTIONS,
-        JSON.stringify([OFFICIAL_PDF_ACTION, ...ADDITIONAL_ACTIONS])
-      );
+  public startAutoRefresh(): void {
+    const refresh = () => {
+      if (document.visibilityState === 'visible') void this.refresh();
+    };
+    window.setInterval(refresh, REFRESH_INTERVAL_MS);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('beforeunload', (event) => {
+      if (this.pendingWrites > 0) event.preventDefault();
+    });
+  }
+
+  /** Devuelve true si algo cambió respecto de la copia en memoria. */
+  private applyState(state: SystemState): boolean {
+    this.versions = state.versions;
+    const entries: Array<[string, unknown]> = [
+      [STORAGE_KEYS.ACTIONS, state.actions],
+      [STORAGE_KEYS.USERS, state.users],
+      [STORAGE_KEYS.ROLES, state.roles],
+      [STORAGE_KEYS.PROCESSES, state.processes],
+      [STORAGE_KEYS.AREAS, state.areas],
+      [STORAGE_KEYS.SITES, state.sites],
+      [STORAGE_KEYS.BENEFIT_TYPES, state.benefitTypes],
+      [STORAGE_KEYS.ACTION_TYPES, state.actionTypes],
+      [STORAGE_KEYS.FOLIO_CONFIG, state.folioConfig],
+      [STORAGE_KEYS.DOC_INFO, state.documentInfo],
+      [STORAGE_KEYS.AUDIT, state.auditLogs],
+      [STORAGE_KEYS.NOTIFICATIONS, state.notifications],
+    ];
+    let changed = false;
+    for (const [key, value] of entries) {
+      const text = JSON.stringify(value);
+      if (this.cache.getItem(key) !== text) {
+        this.cache.setItem(key, text);
+        changed = true;
+      }
     }
+    return changed;
+  }
 
-    if (!localStorage.getItem(STORAGE_KEYS.USERS)) {
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));
-    }
-
-    if (!localStorage.getItem(STORAGE_KEYS.ROLES)) {
-      localStorage.setItem(STORAGE_KEYS.ROLES, JSON.stringify(INITIAL_ROLES));
-    }
-
-    if (!localStorage.getItem(STORAGE_KEYS.PROCESSES)) {
-      localStorage.setItem(STORAGE_KEYS.PROCESSES, JSON.stringify(INITIAL_PROCESSES));
-    }
-
-    if (!localStorage.getItem(STORAGE_KEYS.AREAS)) {
-      localStorage.setItem(STORAGE_KEYS.AREAS, JSON.stringify(INITIAL_AREAS));
-    }
-
-    if (!localStorage.getItem(STORAGE_KEYS.SITES)) {
-      localStorage.setItem(STORAGE_KEYS.SITES, JSON.stringify(INITIAL_SITES));
-    }
-
-    if (!localStorage.getItem(STORAGE_KEYS.BENEFIT_TYPES)) {
-      localStorage.setItem(STORAGE_KEYS.BENEFIT_TYPES, JSON.stringify(INITIAL_BENEFIT_TYPES));
-    }
-
-    if (!localStorage.getItem(STORAGE_KEYS.ACTION_TYPES)) {
-      localStorage.setItem(STORAGE_KEYS.ACTION_TYPES, JSON.stringify(INITIAL_ACTION_TYPES));
-    }
-
-    if (!localStorage.getItem(STORAGE_KEYS.FOLIO_CONFIG)) {
-      localStorage.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(INITIAL_FOLIO_CONFIG));
-    }
-
-    if (!localStorage.getItem(STORAGE_KEYS.DOC_INFO)) {
-      localStorage.setItem(STORAGE_KEYS.DOC_INFO, JSON.stringify(INITIAL_DOCUMENT_INFO));
-    }
-
-    if (!localStorage.getItem(STORAGE_KEYS.AUDIT)) {
-      localStorage.setItem(STORAGE_KEYS.AUDIT, JSON.stringify(INITIAL_AUDIT_LOGS));
-    }
-
-    if (!localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS)) {
-      localStorage.setItem(
-        STORAGE_KEYS.NOTIFICATIONS,
-        JSON.stringify([
-          {
-            id: 'notif-1',
-            userId: 'user-jorge',
-            title: 'Acción Pendiente de Autorización',
-            message: 'La acción ECU-TH-AM-26-003 requiere su revisión y decisión Sí/No.',
-            actionFolio: 'ECU-TH-AM-26-003',
-            type: 'warning',
-            createdAt: new Date().toISOString(),
-            isRead: false,
-          },
-          {
-            id: 'notif-2',
-            userId: 'user-carlos',
-            title: 'Actividades Asignadas en Implementación',
-            message: 'Se han asignado nuevas actividades en ECU-PR-AM-26-002.',
-            actionFolio: 'ECU-PR-AM-26-002',
-            type: 'info',
-            createdAt: new Date().toISOString(),
-            isRead: false,
-          },
-        ])
-      );
-    }
-
-    if (!localStorage.getItem(STORAGE_KEYS.CURRENT_USER)) {
-      // Default to Ruth Castillo (proponente y verificadora del documento PDF)
-      localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(INITIAL_USERS[0]));
+  private async refresh(): Promise<void> {
+    // Con cambios por enviar, la respuesta del servidor aún no los incluiría.
+    if (this.pendingWrites > 0) return;
+    const writesBefore = this.writeCount;
+    try {
+      const state = await api<SystemState>('GET', '/state');
+      if (this.writeCount !== writesBefore) return;
+      this.needsRefresh = false;
+      if (this.applyState(state)) this.notify();
+    } catch (err) {
+      console.error('No se pudieron actualizar los datos', err);
     }
   }
 
-  public resetToSeed() {
-    localStorage.removeItem(STORAGE_KEYS.ACTIONS);
-    localStorage.removeItem(STORAGE_KEYS.USERS);
-    localStorage.removeItem(STORAGE_KEYS.ROLES);
-    localStorage.removeItem(STORAGE_KEYS.PROCESSES);
-    localStorage.removeItem(STORAGE_KEYS.AREAS);
-    localStorage.removeItem(STORAGE_KEYS.SITES);
-    localStorage.removeItem(STORAGE_KEYS.BENEFIT_TYPES);
-    localStorage.removeItem(STORAGE_KEYS.ACTION_TYPES);
-    localStorage.removeItem(STORAGE_KEYS.FOLIO_CONFIG);
-    localStorage.removeItem(STORAGE_KEYS.DOC_INFO);
-    localStorage.removeItem(STORAGE_KEYS.AUDIT);
-    localStorage.removeItem(STORAGE_KEYS.NOTIFICATIONS);
-    localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
-    this.init();
-    this.notify();
+  private enqueue(send: () => Promise<void>): void {
+    const epoch = this.queueEpoch;
+    this.pendingWrites++;
+    this.writeCount++;
+    this.queue = this.queue.then(async () => {
+      try {
+        // Tras un fallo se descartan los cambios que dependían del rechazado.
+        if (epoch === this.queueEpoch) await send();
+      } catch (err: any) {
+        this.queueEpoch++;
+        this.needsRefresh = true;
+        const message = `No se guardó el último cambio: ${err?.message || 'error desconocido'} Se muestran los datos guardados.`;
+        this.errorListeners.forEach((cb) => cb(message));
+      } finally {
+        this.pendingWrites--;
+      }
+      if (this.pendingWrites === 0 && this.needsRefresh) await this.refresh();
+    });
+  }
+
+  private send(method: string, path: string, body?: unknown): void {
+    // Se copia ahora: el objeto podría cambiar antes de enviarse.
+    const payload = body === undefined ? undefined : JSON.parse(JSON.stringify(body));
+    this.enqueue(async () => {
+      await api(method, path, payload);
+    });
+  }
+
+  private prependAudit(record: AuditRecord): void {
+    this.cache.setItem(STORAGE_KEYS.AUDIT, JSON.stringify([record, ...this.getAuditLogs()].slice(0, 200)));
+  }
+
+  public async resetToSeed(): Promise<void> {
+    await this.queue;
+    await api('POST', '/demo-reset', {});
   }
 
   // --- ACTIONS CRUD ---
   public getActions(): ImprovementAction[] {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.ACTIONS);
+      const data = this.cache.getItem(STORAGE_KEYS.ACTIONS);
       return data ? JSON.parse(data) : [];
     } catch {
-      return [OFFICIAL_PDF_ACTION];
+      return [];
     }
   }
 
@@ -197,16 +221,17 @@ class StorageEngine {
       actions.unshift(action);
     }
     
-    localStorage.setItem(STORAGE_KEYS.ACTIONS, JSON.stringify(actions));
-    this.addAuditLog({
-      userId: user.id,
-      userName: user.name,
-      userRole: user.roles[0] || 'usuario',
-      action: index >= 0 ? 'ACTUALIZAR_ACCION' : 'CREAR_ACCION',
-      entity: 'ImprovementAction',
-      entityId: action.folio,
-      details: actionSummary,
-      ipAddress: '192.168.10.45',
+    this.cache.setItem(STORAGE_KEYS.ACTIONS, JSON.stringify(actions));
+    const payload: ImprovementAction = JSON.parse(JSON.stringify(action));
+    this.enqueue(async () => {
+      const result = await api<{ version: number; audit: AuditRecord }>('PUT', `/actions/${seg(payload.id)}`, {
+        action: payload,
+        baseVersion: this.versions[payload.id] ?? null,
+        userId: user.id,
+        summary: actionSummary,
+      });
+      this.versions[payload.id] = result.version;
+      this.prependAudit(result.audit);
     });
     this.notify();
   }
@@ -220,16 +245,11 @@ class StorageEngine {
     }
     
     const filtered = actions.filter((a) => a.id !== id);
-    localStorage.setItem(STORAGE_KEYS.ACTIONS, JSON.stringify(filtered));
-    this.addAuditLog({
-      userId: user.id,
-      userName: user.name,
-      userRole: user.roles[0] || 'creator',
-      action: 'ELIMINAR_BORRADOR',
-      entity: 'ImprovementAction',
-      entityId: action.folio,
-      details: `Borrador ${action.folio} eliminado por el proponente.`,
-      ipAddress: '192.168.10.45',
+    this.cache.setItem(STORAGE_KEYS.ACTIONS, JSON.stringify(filtered));
+    this.enqueue(async () => {
+      const result = await api<{ audit: AuditRecord }>('DELETE', `/actions/${seg(id)}`, { userId: user.id });
+      delete this.versions[id];
+      this.prependAudit(result.audit);
     });
     this.notify();
     return true;
@@ -238,7 +258,7 @@ class StorageEngine {
   // --- ATOMIC PER-TYPE & PER-AREA FOLIO GENERATOR ---
   public getActionTypes(): ActionTypeConfig[] {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.ACTION_TYPES);
+      const data = this.cache.getItem(STORAGE_KEYS.ACTION_TYPES);
       return data ? JSON.parse(data) : INITIAL_ACTION_TYPES;
     } catch {
       return INITIAL_ACTION_TYPES;
@@ -289,7 +309,8 @@ class StorageEngine {
     if (idx >= 0) list[idx] = normalizedItem;
     else list.push(normalizedItem);
 
-    localStorage.setItem(STORAGE_KEYS.ACTION_TYPES, JSON.stringify(list));
+    this.cache.setItem(STORAGE_KEYS.ACTION_TYPES, JSON.stringify(list));
+    this.send('PUT', `/action-types/${seg(normalizedItem.id)}`, normalizedItem);
     this.notify();
   }
 
@@ -298,7 +319,8 @@ class StorageEngine {
     const target = list.find((t) => t.id === id);
     if (target) {
       target.isActive = !target.isActive;
-      localStorage.setItem(STORAGE_KEYS.ACTION_TYPES, JSON.stringify(list));
+      this.cache.setItem(STORAGE_KEYS.ACTION_TYPES, JSON.stringify(list));
+      this.send('PUT', `/action-types/${seg(target.id)}`, target);
       this.notify();
     }
   }
@@ -346,38 +368,23 @@ class StorageEngine {
     return `${normalizedCountry}-${normalizedArea}-${prefix}-${config.year}-${seqStr}`;
   }
 
-  public generateNextFolio(country = 'ECU', area = 'SI', actionTypeId: ActionTypeId = 'mejora'): string {
-    const config = this.getFolioConfig();
-    const typeMeta = this.getActionTypeMeta(actionTypeId);
-    const normalizedCountry = (country || config.countryCode || 'ECU').trim().toUpperCase();
-    const normalizedArea = (area || config.areaCode || 'SI').trim().toUpperCase();
-    const prefix = (typeMeta.code || config.prefix || 'AM').trim().toUpperCase();
-    const compositeKey = `${prefix}::${normalizedArea}`;
-
-    const nextSeq = this.computeNextSeqForArea(config, normalizedCountry, normalizedArea, prefix);
-    config.typeAreaSequences = {
-      ...(config.typeAreaSequences || {}),
-      [compositeKey]: nextSeq,
-    };
-    if (prefix === 'AM') {
-      config.areaSequences = {
-        ...config.areaSequences,
-        [normalizedArea]: nextSeq,
-      };
-    }
-    config.currentSequence = nextSeq;
-    config.areaCode = normalizedArea;
-    localStorage.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(config));
-
-    const seqStr = String(nextSeq).padStart(3, '0');
-    // Format: [PAÍS]-[ÁREA]-[TIPO]-[AÑO]-[SECUENCIAL]
-    return `${normalizedCountry}-${normalizedArea}-${prefix}-${config.year}-${seqStr}`;
+  /** Reserva el folio en el servidor, que garantiza que no se repita entre usuarios. */
+  public async generateNextFolio(country = 'ECU', area = 'SI', actionTypeId: ActionTypeId = 'mejora'): Promise<string> {
+    await this.queue;
+    const { folio, folioConfig } = await api<{ folio: string; folioConfig: FolioConfig }>('POST', '/folios', {
+      country,
+      area,
+      actionTypeId: this.getActionTypeMeta(actionTypeId).id,
+    });
+    this.writeCount++;
+    this.cache.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(folioConfig));
+    return folio;
   }
 
   // --- USERS ---
   public getUsers(): User[] {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.USERS);
+      const data = this.cache.getItem(STORAGE_KEYS.USERS);
       return data ? JSON.parse(data) : INITIAL_USERS;
     } catch {
       return INITIAL_USERS;
@@ -392,20 +399,8 @@ class StorageEngine {
     } else {
       users.push(user);
     }
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
-
-    try {
-      const storedCurrent = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
-      if (storedCurrent) {
-        const parsedCurrent = JSON.parse(storedCurrent) as User;
-        if (parsedCurrent.id === user.id) {
-          localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
-        }
-      }
-    } catch {
-      // Ignore malformed stored current user
-    }
-
+    this.cache.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+    this.send('PUT', `/users/${seg(user.id)}`, user);
     this.notify();
   }
 
@@ -414,18 +409,8 @@ class StorageEngine {
     const target = users.find((u) => u.id === userId);
     if (target) {
       target.isActive = !target.isActive;
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
-      try {
-        const storedCurrent = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
-        if (storedCurrent) {
-          const parsedCurrent = JSON.parse(storedCurrent) as User;
-          if (parsedCurrent.id === target.id) {
-            localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(target));
-          }
-        }
-      } catch {
-        // Ignore
-      }
+      this.cache.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+      this.send('PUT', `/users/${seg(target.id)}`, target);
       this.notify();
     }
   }
@@ -433,7 +418,8 @@ class StorageEngine {
   public deleteUser(userId: string): boolean {
     const users = this.getUsers();
     const filtered = users.filter((u) => u.id !== userId);
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(filtered));
+    this.cache.setItem(STORAGE_KEYS.USERS, JSON.stringify(filtered));
+    this.send('DELETE', `/users/${seg(userId)}`);
     this.notify();
     return true;
   }
@@ -441,7 +427,7 @@ class StorageEngine {
   // --- ROLES ---
   public getRoles(): SystemRole[] {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.ROLES);
+      const data = this.cache.getItem(STORAGE_KEYS.ROLES);
       return data ? JSON.parse(data) : INITIAL_ROLES;
     } catch {
       return INITIAL_ROLES;
@@ -456,7 +442,8 @@ class StorageEngine {
     } else {
       roles.push(role);
     }
-    localStorage.setItem(STORAGE_KEYS.ROLES, JSON.stringify(roles));
+    this.cache.setItem(STORAGE_KEYS.ROLES, JSON.stringify(roles));
+    this.send('PUT', `/roles/${seg(role.id)}`, role);
     this.notify();
   }
 
@@ -465,24 +452,26 @@ class StorageEngine {
     const target = roles.find((r) => r.id === roleId);
     if (target) {
       target.isActive = !target.isActive;
-      localStorage.setItem(STORAGE_KEYS.ROLES, JSON.stringify(roles));
+      this.cache.setItem(STORAGE_KEYS.ROLES, JSON.stringify(roles));
+      this.send('PUT', `/roles/${seg(target.id)}`, target);
       this.notify();
     }
   }
 
+  // El usuario elegido es propio de cada navegador; aquí solo se guarda su identificador.
   public getCurrentUser(): User {
+    const users = this.getUsers();
     try {
       const data = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
-      const parsed: User = data ? JSON.parse(data) : INITIAL_USERS[0];
-      const latest = this.getUsers().find((u) => u.id === parsed.id);
-      return latest || parsed;
+      const id = data ? JSON.parse(data).id : null;
+      return users.find((u) => u.id === id) || users[0];
     } catch {
-      return INITIAL_USERS[0];
+      return users[0];
     }
   }
 
   public setCurrentUser(user: User): void {
-    localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
+    localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify({ id: user.id }));
     this.notify();
   }
 
@@ -537,7 +526,7 @@ class StorageEngine {
   // --- CATALOGS ---
   public getProcesses(): CatalogItem[] {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.PROCESSES);
+      const data = this.cache.getItem(STORAGE_KEYS.PROCESSES);
       return data ? JSON.parse(data) : INITIAL_PROCESSES;
     } catch {
       return INITIAL_PROCESSES;
@@ -549,13 +538,14 @@ class StorageEngine {
     const idx = list.findIndex((i) => i.id === item.id);
     if (idx >= 0) list[idx] = item;
     else list.push(item);
-    localStorage.setItem(STORAGE_KEYS.PROCESSES, JSON.stringify(list));
+    this.cache.setItem(STORAGE_KEYS.PROCESSES, JSON.stringify(list));
+    this.send('PUT', `/processes/${seg(item.id)}`, item);
     this.notify();
   }
 
   public getAreas(): CatalogItem[] {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.AREAS);
+      const data = this.cache.getItem(STORAGE_KEYS.AREAS);
       return data ? JSON.parse(data) : INITIAL_AREAS;
     } catch {
       return INITIAL_AREAS;
@@ -592,7 +582,7 @@ class StorageEngine {
 
     if (idx >= 0) list[idx] = normalizedItem;
     else list.push(normalizedItem);
-    localStorage.setItem(STORAGE_KEYS.AREAS, JSON.stringify(list));
+    this.cache.setItem(STORAGE_KEYS.AREAS, JSON.stringify(list));
 
     // Sync per-area sequence entry in FolioConfig
     const config = this.getFolioConfig();
@@ -606,7 +596,9 @@ class StorageEngine {
       sequences[normalizedCode] = 0;
     }
     config.areaSequences = sequences;
-    localStorage.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(config));
+    this.cache.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(config));
+    // El servidor hace el mismo ajuste de secuenciales al guardar el área.
+    this.send('PUT', `/areas/${seg(normalizedItem.id)}`, normalizedItem);
 
     this.notify();
   }
@@ -624,13 +616,14 @@ class StorageEngine {
       ...config.areaSequences,
       [normalized]: Math.max(0, Math.floor(sequence)),
     };
-    localStorage.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(config));
+    this.cache.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(config));
+    this.send('PUT', `/folio-config/areas/${seg(normalized)}`, { sequence });
     this.notify();
   }
 
   public getSites(): CatalogItem[] {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.SITES);
+      const data = this.cache.getItem(STORAGE_KEYS.SITES);
       return data ? JSON.parse(data) : INITIAL_SITES;
     } catch {
       return INITIAL_SITES;
@@ -642,13 +635,14 @@ class StorageEngine {
     const idx = list.findIndex((i) => i.id === item.id);
     if (idx >= 0) list[idx] = item;
     else list.push(item);
-    localStorage.setItem(STORAGE_KEYS.SITES, JSON.stringify(list));
+    this.cache.setItem(STORAGE_KEYS.SITES, JSON.stringify(list));
+    this.send('PUT', `/sites/${seg(item.id)}`, item);
     this.notify();
   }
 
   public getBenefitTypes(): CatalogItem[] {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.BENEFIT_TYPES);
+      const data = this.cache.getItem(STORAGE_KEYS.BENEFIT_TYPES);
       return data ? JSON.parse(data) : INITIAL_BENEFIT_TYPES;
     } catch {
       return INITIAL_BENEFIT_TYPES;
@@ -660,19 +654,17 @@ class StorageEngine {
     const idx = list.findIndex((i) => i.id === item.id);
     if (idx >= 0) list[idx] = item;
     else list.push(item);
-    localStorage.setItem(STORAGE_KEYS.BENEFIT_TYPES, JSON.stringify(list));
+    this.cache.setItem(STORAGE_KEYS.BENEFIT_TYPES, JSON.stringify(list));
+    this.send('PUT', `/benefit-types/${seg(item.id)}`, item);
     this.notify();
   }
 
   public getFolioConfig(): FolioConfig {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.FOLIO_CONFIG);
+      const data = this.cache.getItem(STORAGE_KEYS.FOLIO_CONFIG);
       if (!data) return INITIAL_FOLIO_CONFIG;
       const parsed: Partial<FolioConfig> = JSON.parse(data);
-      const areaSequences: Record<string, number> = {
-        ...INITIAL_FOLIO_CONFIG.areaSequences,
-        ...(parsed.areaSequences || {}),
-      };
+      const areaSequences: Record<string, number> = { ...(parsed.areaSequences || {}) };
       // Ensure every existing area has an entry
       for (const area of this.getAreas()) {
         const code = area.code.trim().toUpperCase();
@@ -687,10 +679,7 @@ class StorageEngine {
         year: parsed.year || INITIAL_FOLIO_CONFIG.year,
         currentSequence: parsed.currentSequence ?? INITIAL_FOLIO_CONFIG.currentSequence,
         areaSequences,
-        typeAreaSequences: {
-          ...(INITIAL_FOLIO_CONFIG.typeAreaSequences || {}),
-          ...(parsed.typeAreaSequences || {}),
-        },
+        typeAreaSequences: { ...(parsed.typeAreaSequences || {}) },
         formatPattern: parsed.formatPattern || INITIAL_FOLIO_CONFIG.formatPattern,
       };
     } catch {
@@ -699,13 +688,14 @@ class StorageEngine {
   }
 
   public saveFolioConfig(config: FolioConfig): void {
-    localStorage.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(config));
+    this.cache.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify(config));
+    this.send('PUT', '/folio-config', config);
     this.notify();
   }
 
   public getDocumentInfo(): typeof INITIAL_DOCUMENT_INFO {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.DOC_INFO);
+      const data = this.cache.getItem(STORAGE_KEYS.DOC_INFO);
       return data ? JSON.parse(data) : INITIAL_DOCUMENT_INFO;
     } catch {
       return INITIAL_DOCUMENT_INFO;
@@ -713,35 +703,25 @@ class StorageEngine {
   }
 
   public saveDocumentInfo(info: typeof INITIAL_DOCUMENT_INFO): void {
-    localStorage.setItem(STORAGE_KEYS.DOC_INFO, JSON.stringify(info));
+    this.cache.setItem(STORAGE_KEYS.DOC_INFO, JSON.stringify(info));
+    this.send('PUT', '/document-info', info);
     this.notify();
   }
 
   // --- AUDIT TRAIL ---
   public getAuditLogs(): AuditRecord[] {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.AUDIT);
+      const data = this.cache.getItem(STORAGE_KEYS.AUDIT);
       return data ? JSON.parse(data) : INITIAL_AUDIT_LOGS;
     } catch {
       return INITIAL_AUDIT_LOGS;
     }
   }
 
-  public addAuditLog(log: Omit<AuditRecord, 'id' | 'timestamp'>): void {
-    const logs = this.getAuditLogs();
-    const newRecord: AuditRecord = {
-      ...log,
-      id: `aud-${generateUUID()}`,
-      timestamp: new Date().toISOString(),
-    };
-    logs.unshift(newRecord);
-    localStorage.setItem(STORAGE_KEYS.AUDIT, JSON.stringify(logs.slice(0, 200)));
-  }
-
   // --- NOTIFICATIONS ---
   public getNotifications(userId?: string): SystemNotification[] {
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS);
+      const data = this.cache.getItem(STORAGE_KEYS.NOTIFICATIONS);
       const list: SystemNotification[] = data ? JSON.parse(data) : [];
       if (userId) {
         return list.filter((n) => n.userId === userId || n.userId === 'all');
@@ -754,13 +734,15 @@ class StorageEngine {
 
   public addNotification(notification: Omit<SystemNotification, 'id' | 'createdAt' | 'isRead'>): void {
     const list = this.getNotifications();
-    list.unshift({
+    const created: SystemNotification = {
       ...notification,
       id: `notif-${generateUUID()}`,
       createdAt: new Date().toISOString(),
       isRead: false,
-    });
-    localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
+    };
+    list.unshift(created);
+    this.cache.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
+    this.send('POST', '/notifications', created);
     this.notify();
   }
 
@@ -769,7 +751,8 @@ class StorageEngine {
     const target = list.find((n) => n.id === id);
     if (target) {
       target.isRead = true;
-      localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
+      this.cache.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
+      this.send('POST', `/notifications/${seg(id)}/read`, {});
       this.notify();
     }
   }
