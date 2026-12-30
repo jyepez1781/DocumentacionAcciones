@@ -18,8 +18,10 @@ export function getDbConfig(): PoolOptions & { database: string } {
     database,
     ssl: ca ? { ca: fs.readFileSync(ca) } : process.env.DB_SSL === 'true' ? {} : undefined,
     // MySQL 8 pide su clave pública al iniciar sesión sin TLS. Solo es seguro aceptarla
-    // si el servidor está en este mismo equipo; para uno remoto se debe usar DB_SSL.
-    allowPublicKeyRetrieval: ['127.0.0.1', 'localhost', '::1'].includes(host),
+    // si el servidor está en este mismo equipo o en la red interna de Docker (DB_ALLOW_PUBLIC_KEY);
+    // para uno remoto se debe usar DB_SSL.
+    allowPublicKeyRetrieval: ['127.0.0.1', 'localhost', '::1'].includes(host)
+      || process.env.DB_ALLOW_PUBLIC_KEY === 'true',
     charset: 'utf8mb4_unicode_ci',
     // DATETIME siempre en UTC; DATE como texto AAAA-MM-DD.
     timezone: 'Z',
