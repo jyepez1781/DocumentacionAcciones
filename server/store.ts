@@ -472,7 +472,14 @@ export const saveFolioConfig = (pool: Pool, config: FolioConfig, actor: Actor) =
   transaction(pool, async (conn) => {
     await lockFolioConfig(conn);
     const before = await loadFolioConfig(conn);
-    await writeFolioConfig(conn, config);
+    const prefix = code(config.prefix);
+    const type = (await selectRows(conn, 'SELECT code, is_active FROM action_types'))
+      .find((t) => code(t.code) === prefix);
+    // Un tipo desactivado después de elegirlo no debe impedir guardar el resto de la configuración.
+    if (!type || (!type.is_active && prefix !== code(before!.prefix))) {
+      throw new StoreError(400, 'El prefijo del folio debe ser la abreviatura de un tipo de acción activo.');
+    }
+    await writeFolioConfig(conn, { ...config, prefix });
     await auditConfig(conn, actor, 'FolioConfig', 'folios',
       `Configuración de folios. Antes: ${JSON.stringify(before)}. Ahora: ${JSON.stringify(await loadFolioConfig(conn))}.`);
   });
@@ -617,7 +624,13 @@ export const saveCatalogItem = (pool: Pool, table: Exclude<CatalogTable, 'areas'
 export const saveActionType = (pool: Pool, type: ActionTypeConfig, actor: Actor) =>
   transaction(pool, async (conn) => {
     checkNamed(type);
+    const config = await lockFolioConfig(conn);
+    const [previous] = await selectRows(conn, 'SELECT code FROM action_types WHERE id = ?', [type.id]);
     await saveRow(conn, 'action_types', actionTypeRow(type));
+    // El prefijo elegido en la configuración de folios sigue a su tipo si cambia la abreviatura.
+    if (previous && code(previous.code) === code(config.prefix)) {
+      await run(conn, 'UPDATE folio_config SET prefix = ? WHERE id = 1', [code(type.code)]);
+    }
     await auditConfig(conn, actor, 'action_types', type.id,
       `${describeItem(type)} Formato ${type.documentCode} ${type.documentRevision}.`);
   });

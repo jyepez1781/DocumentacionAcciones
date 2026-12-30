@@ -63,7 +63,14 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
   const [roles, setRoles] = useState<SystemRole[]>(db.getRoles());
   const [folioConfig, setFolioConfig] = useState<FolioConfig>(db.getFolioConfig());
   const [docInfo, setDocInfo] = useState(db.getDocumentInfo());
-  const [selectedFolioTypeCode, setSelectedFolioTypeCode] = useState<string>('AM');
+  const [selectedFolioTypeCode, setSelectedFolioTypeCode] = useState<string>(() =>
+    actionTypes.some((t) => t.code === folioConfig.prefix) ? folioConfig.prefix : 'AM'
+  );
+  const folioPrefixType = actionTypes.find((t) => t.code === folioConfig.prefix);
+  const folioPrefixOptions = actionTypes.filter((t) => t.isActive || t === folioPrefixType);
+  const getFolioSequence = (typeCode: string, areaCode: string): number =>
+    folioConfig.typeAreaSequences?.[`${typeCode}::${areaCode}`] ??
+    (typeCode === 'AM' ? folioConfig.areaSequences?.[areaCode] ?? 0 : 0);
 
   // Action Types modal state
   const [isActionTypeModalOpen, setIsActionTypeModalOpen] = useState(false);
@@ -1112,7 +1119,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
             <span>
-              Cada área requiere una <strong>abreviatura única</strong> usada como segundo bloque del folio (<span className="font-mono font-bold text-orange-700">[PAÍS]-[ÁREA]-{folioConfig.prefix || 'AM'}-{folioConfig.year}-[SECUENCIAL]</span>) y lleva su propia numeración independiente.
+              Cada área requiere una <strong>abreviatura única</strong> usada como segundo bloque del folio (<span className="font-mono font-bold text-orange-700">[PAÍS]-[ÁREA]-[TIPO]-{folioConfig.year}-[SECUENCIAL]</span>) y lleva su propia numeración independiente.
             </span>
           </div>
 
@@ -1132,7 +1139,8 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
               <tbody className="divide-y divide-slate-100">
                 {filteredAreas.map((a) => {
                   const currentSeq = folioConfig.areaSequences?.[a.code.toUpperCase()] ?? 0;
-                  const nextFolio = `${folioConfig.countryCode}-${a.code.toUpperCase()}-${folioConfig.prefix || 'AM'}-${folioConfig.year}-${String(currentSeq + 1).padStart(3, '0')}`;
+                  // areaSequences es la numeración de las acciones de mejora (AM).
+                  const nextFolio = `${folioConfig.countryCode}-${a.code.toUpperCase()}-AM-${folioConfig.year}-${String(currentSeq + 1).padStart(3, '0')}`;
                   return (
                     <tr key={a.id} className="hover:bg-slate-50/50">
                       <td className="p-3 font-mono font-extrabold text-orange-700">{a.code}</td>
@@ -1260,11 +1268,11 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                   Estructura y Parámetros Globales de Foliación
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  El folio se compone de 5 bloques: País, Abreviatura Única del Área, Tipo (AM), Año y Secuencial independiente por área.
+                  El folio se compone de 5 bloques: País, Abreviatura Única del Área, Abreviatura del Tipo de Acción, Año y Secuencial independiente por área.
                 </p>
               </div>
               <div className="font-mono font-bold text-orange-700 text-sm bg-orange-50 px-3 py-1.5 rounded-lg border border-orange-200 shrink-0">
-                {folioConfig.countryCode}-SI-{folioConfig.prefix || 'AM'}-{folioConfig.year}-{String(folioConfig.areaSequences?.SI ?? 5).padStart(3, '0')}
+                {folioConfig.countryCode}-SI-{folioPrefixType?.code ?? '??'}-{folioConfig.year}-{String(getFolioSequence(folioConfig.prefix, 'SI') + 1).padStart(3, '0')}
               </div>
             </div>
 
@@ -1290,15 +1298,25 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">3. Prefijo Documento:</label>
-                <input
-                  type="text"
-                  maxLength={4}
-                  value={folioConfig.prefix}
-                  onChange={(e) => setFolioConfig({ ...folioConfig, prefix: e.target.value.toUpperCase() })}
-                  className="w-full text-xs p-2 border border-slate-300 rounded font-mono uppercase"
-                />
-                <span className="text-[10px] text-slate-400">Ej. AM (Acción de Mejora)</span>
+                <label htmlFor="folio-prefix" className="block text-xs font-semibold text-slate-700 mb-1">3. Prefijo Documento:</label>
+                <select
+                  id="folio-prefix"
+                  required
+                  value={folioPrefixType?.code ?? ''}
+                  onChange={(e) => {
+                    setFolioConfig({ ...folioConfig, prefix: e.target.value });
+                    setSelectedFolioTypeCode(e.target.value);
+                  }}
+                  className="w-full text-xs p-2 border border-slate-300 rounded bg-white"
+                >
+                  {!folioPrefixType && <option value="" disabled>Seleccione una abreviatura...</option>}
+                  {folioPrefixOptions.map((t) => (
+                    <option key={t.id} value={t.code}>
+                      {t.code} - {t.name}{t.isActive ? '' : ' (inactivo)'}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[10px] text-slate-400">Abreviaturas de Tipos de Acción</span>
               </div>
 
               <div>
@@ -1362,9 +1380,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                 {areas.map((a) => {
                   const code = a.code.toUpperCase();
                   const compositeKey = `${selectedFolioTypeCode}::${code}`;
-                  const seq =
-                    folioConfig.typeAreaSequences?.[compositeKey] ??
-                    (selectedFolioTypeCode === 'AM' ? folioConfig.areaSequences?.[code] ?? 0 : 0);
+                  const seq = getFolioSequence(selectedFolioTypeCode, code);
                   const nextFolio = `${folioConfig.countryCode}-${code}-${selectedFolioTypeCode}-${folioConfig.year}-${String(seq + 1).padStart(3, '0')}`;
                   return (
                     <tr key={a.id} className="hover:bg-slate-50/50">
@@ -1895,7 +1911,7 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                 />
                 {catalogItemType === 'area' && (
                   <p className="text-[11px] text-slate-500 mt-1">
-                    2 a 6 caracteres alfanuméricos únicos. Se insertará después del país: <span className="font-mono font-bold text-orange-700">{folioConfig.countryCode}-{catCode || 'XX'}-{folioConfig.prefix || 'AM'}-{folioConfig.year}-{String(catSequence + 1).padStart(3, '0')}</span>
+                    2 a 6 caracteres alfanuméricos únicos. Se insertará después del país: <span className="font-mono font-bold text-orange-700">{folioConfig.countryCode}-{catCode || 'XX'}-AM-{folioConfig.year}-{String(catSequence + 1).padStart(3, '0')}</span>
                   </p>
                 )}
               </div>

@@ -363,10 +363,16 @@ class StorageEngine extends AccessPolicy {
       code: normalizedCode,
     };
     const idx = list.findIndex((i) => i.id === normalizedItem.id);
+    const oldCode = idx >= 0 ? list[idx].code.trim().toUpperCase() : null;
     if (idx >= 0) list[idx] = normalizedItem;
     else list.push(normalizedItem);
 
     this.cache.setItem(STORAGE_KEYS.ACTION_TYPES, JSON.stringify(list));
+    // El servidor hace el mismo ajuste del prefijo al guardar el tipo.
+    const config = this.getFolioConfig();
+    if (oldCode && oldCode !== normalizedCode && config.prefix === oldCode) {
+      this.cache.setItem(STORAGE_KEYS.FOLIO_CONFIG, JSON.stringify({ ...config, prefix: normalizedCode }));
+    }
     this.send('PUT', `/action-types/${seg(normalizedItem.id)}`, normalizedItem);
     this.notify();
   }

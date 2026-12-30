@@ -187,6 +187,32 @@ test('las áreas exigen abreviatura única y conservan su secuencial al renombra
   assert.equal(folioConfig.areaSequences.TH, undefined);
 });
 
+test('el prefijo del folio debe ser la abreviatura de un tipo de acción', async () => {
+  const { folioConfig, actionTypes } = await state();
+  const type = actionTypes.find((t) => t.code === 'AP')!;
+  const savePrefix = async (prefix: unknown) =>
+    (await call('PUT', '/folio-config', { ...folioConfig, prefix })).status;
+
+  assert.equal(await savePrefix('XX'), 400);
+  assert.equal(await savePrefix(''), 400);
+  assert.equal((await state()).folioConfig.prefix, folioConfig.prefix);
+
+  // Un tipo inactivo no se puede elegir, pero si ya estaba elegido no bloquea el guardado.
+  await call('PUT', `/action-types/${type.id}`, { ...type, isActive: false });
+  assert.equal(await savePrefix('AP'), 400);
+  await call('PUT', `/action-types/${type.id}`, type);
+  assert.equal(await savePrefix('AP'), 200);
+  await call('PUT', `/action-types/${type.id}`, { ...type, isActive: false });
+  assert.equal(await savePrefix('AP'), 200);
+
+  // Al cambiar la abreviatura del tipo, el prefijo elegido la sigue.
+  await call('PUT', `/action-types/${type.id}`, { ...type, code: 'PV' });
+  assert.equal((await state()).folioConfig.prefix, 'PV');
+
+  await call('PUT', `/action-types/${type.id}`, type);
+  assert.equal(await savePrefix(folioConfig.prefix), 200);
+});
+
 test('sin sesión no se entrega ni se cambia nada', async () => {
   for (const [method, path] of [['GET', '/state'], ['PUT', '/users/user-ana'], ['POST', '/folios'], ['POST', '/demo-reset']]) {
     assert.equal((await callAs(null, method, path, method === 'GET' ? undefined : {})).status, 401);
