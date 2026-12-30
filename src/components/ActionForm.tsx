@@ -12,7 +12,6 @@ import { getActionTypeBadgeClasses, getActionTypeCardBorderActive } from '../ser
 import { 
   FilePlus2, 
   ArrowLeft, 
-  Save, 
   Send, 
   Plus, 
   Trash2, 
@@ -264,23 +263,6 @@ export const ActionForm: React.FC<ActionFormProps> = ({
               Conforme al formato institucional Carso {effectiveDocCode} {effectiveDocRevision}
             </p>
           </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => handleSubmit(false)}
-            className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>Guardar Borrador</span>
-          </button>
-          <button
-            onClick={() => handleSubmit(true)}
-            className="px-4 py-2 text-xs font-bold text-white bg-[#F25C05] hover:bg-[#D94E04] rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>Crear y Enviar a Revisión</span>
-          </button>
         </div>
       </div>
 

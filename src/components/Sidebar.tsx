@@ -1,28 +1,21 @@
 import React from 'react';
-import { User, ActionTypeConfig } from '../types';
+import { User } from '../types';
 import { db } from '../services/db';
 import {
   LayoutGrid,
   Layers,
-  TrendingUp,
-  ShieldAlert,
-  Wrench,
   Inbox,
-  Search,
   Settings,
   ShieldCheck,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
   BookOpen,
-  FileCheck,
   X,
-  FileText,
 } from 'lucide-react';
 
 interface SidebarProps {
   currentTab: string;
-  selectedTypeFilter: string;
   isDetailActive: boolean;
   isCollapsed: boolean;
   isMobileOpen: boolean;
@@ -31,19 +24,10 @@ interface SidebarProps {
   onCloseMobile: () => void;
   onNavigate: (tab: string, typeFilter?: string) => void;
   onOpenHelp: () => void;
-  onOpenOfficialSample: () => void;
 }
-
-const getTypeIcon = (type: ActionTypeConfig) => {
-  if (type.id === 'mejora' || type.code === 'AM') return TrendingUp;
-  if (type.id === 'preventiva' || type.code === 'AP') return ShieldAlert;
-  if (type.id === 'correctiva' || type.code === 'AC') return Wrench;
-  return FileText;
-};
 
 export const Sidebar: React.FC<SidebarProps> = ({
   currentTab,
-  selectedTypeFilter,
   isDetailActive,
   isCollapsed,
   isMobileOpen,
@@ -52,11 +36,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
   onNavigate,
   onOpenHelp,
-  onOpenOfficialSample,
 }) => {
   const canAccessConfig = db.canAccessConfig(currentUser);
   const canViewAudit = db.canViewAudit(currentUser);
-  const actionTypes = db.getActionTypes().filter((t) => t.isActive);
 
   const handleItemClick = (tab: string, typeFilter?: string) => {
     onNavigate(tab, typeFilter);
@@ -68,8 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     label: string,
     Icon: React.ComponentType<{ className?: string }>,
     isActive: boolean,
-    onClick: () => void,
-    badge?: string
+    onClick: () => void
   ) => (
     <button
       key={key}
@@ -85,17 +66,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <Icon className="w-[18px] h-[18px] shrink-0" />
       {!isCollapsed && (
         <span className="flex-1 text-left truncate">{label}</span>
-      )}
-      {!isCollapsed && badge && (
-        <span
-          className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${
-            isActive
-              ? 'bg-white/20 text-white'
-              : 'bg-white/10 text-blue-100'
-          }`}
-        >
-          {badge}
-        </span>
       )}
     </button>
   );
@@ -154,41 +124,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
         {renderNavItem(
           'dashboard',
-          'Dashboard',
+          'Inicio',
           LayoutGrid,
           !isDetailActive && currentTab === 'dashboard',
           () => handleItemClick('dashboard')
         )}
 
         {renderNavItem(
-          'actions-all',
-          'Todas las Acciones',
+          'actions',
+          'Acciones',
           Layers,
-          !isDetailActive && currentTab === 'actions' && selectedTypeFilter === 'all',
+          !isDetailActive && (currentTab === 'actions' || currentTab === 'search'),
           () => handleItemClick('actions', 'all')
         )}
-
-        {actionTypes.map((typeItem) => {
-          const TypeIcon = getTypeIcon(typeItem);
-          const pluralLabel =
-            typeItem.id === 'mejora'
-              ? 'Acciones de Mejora'
-              : typeItem.id === 'preventiva'
-              ? 'Acciones Preventivas'
-              : typeItem.id === 'correctiva'
-              ? 'Acciones Correctivas'
-              : typeItem.name;
-          return renderNavItem(
-            `type-${typeItem.id}`,
-            pluralLabel,
-            TypeIcon,
-            !isDetailActive && currentTab === 'actions' && selectedTypeFilter === typeItem.id,
-            () => handleItemClick('actions', typeItem.id),
-            typeItem.code
-          );
-        })}
-
-        <div className="my-2 border-t border-white/10" />
 
         {renderNavItem(
           'baskets',
@@ -196,14 +144,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           Inbox,
           !isDetailActive && currentTab === 'baskets',
           () => handleItemClick('baskets')
-        )}
-
-        {renderNavItem(
-          'search',
-          'Búsqueda Avanzada',
-          Search,
-          !isDetailActive && currentTab === 'search',
-          () => handleItemClick('search')
         )}
 
         {(canAccessConfig || canViewAudit) && (
@@ -232,18 +172,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Bottom utilities inside sidebar */}
       <div className="p-3 border-t border-white/10 space-y-1 shrink-0">
         {renderNavItem(
-          'official-sample',
-          'Formato PDF Oficial',
-          FileCheck,
-          false,
-          () => {
-            onOpenOfficialSample();
-            onCloseMobile();
-          }
-        )}
-        {renderNavItem(
           'help-guide',
-          'Arquitectura del Flujo',
+          'Ayuda',
           BookOpen,
           false,
           () => {
