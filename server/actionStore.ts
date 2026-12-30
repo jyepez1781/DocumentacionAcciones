@@ -276,14 +276,18 @@ export async function updateAction(conn: PoolConnection, action: ImprovementActi
   await insertChildren(conn, action);
 }
 
+/** Lee todas las acciones, o solo la indicada en `id`. */
 export async function loadActions(
-  conn: PoolConnection
+  conn: PoolConnection,
+  id?: string
 ): Promise<{ actions: ImprovementAction[]; versions: Record<string, number> }> {
-  const rows = await selectRows(conn, 'SELECT * FROM actions ORDER BY seq DESC');
+  const params = id === undefined ? [] : [id];
+  const filter = id === undefined ? '' : 'WHERE action_id = ?';
+  const rows = await selectRows(conn, `SELECT * FROM actions ${id === undefined ? '' : 'WHERE id = ?'} ORDER BY seq DESC`, params);
 
   const childrenOf = async (table: string, order: string, key: (r: Row) => string = (r) => r.action_id) => {
     const groups = new Map<string, Row[]>();
-    for (const r of await selectRows(conn, `SELECT * FROM ${table} ORDER BY action_id, ${order}`)) {
+    for (const r of await selectRows(conn, `SELECT * FROM ${table} ${filter} ORDER BY action_id, ${order}`, params)) {
       const k = key(r);
       const group = groups.get(k);
       if (group) group.push(r);

@@ -20,4 +20,7 @@ if (isProduction) {
 
 app.listen(serverConfig.port, serverConfig.host, () => {
   console.log(`SGAD disponible en http://${serverConfig.host}:${serverConfig.port}`);
+  if (!['127.0.0.1', 'localhost', '::1'].includes(serverConfig.host) && !serverConfig.cookieSecure) {
+    console.warn('Aviso: el servidor acepta conexiones de la red sin COOKIE_SECURE="true". Úselo detrás de HTTPS; sin él, las contraseñas viajan legibles.');
+  }
 });

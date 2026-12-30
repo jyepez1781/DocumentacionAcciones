@@ -34,19 +34,25 @@ export async function saveRow(conn: PoolConnection, table: string, row: Row): Pr
   }
 }
 
-export async function transaction<T>(pool: Pool, work: (conn: PoolConnection) => Promise<T>): Promise<T> {
+const MAX_ATTEMPTS = 4;
+
+/** `work` puede ejecutarse más de una vez: si MySQL cancela por interbloqueo, se repite completo. */
+export async function transaction<T>(
+  pool: Pool, work: (conn: PoolConnection) => Promise<T>, attempt = 1
+): Promise<T> {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
     const result = await work(conn);
     await conn.commit();
     return result;
-  } catch (err) {
+  } catch (err: any) {
     await conn.rollback().catch(() => {});
-    throw err;
+    if (err?.code !== 'ER_LOCK_DEADLOCK' || attempt >= MAX_ATTEMPTS) throw err;
   } finally {
     conn.release();
   }
+  return transaction(pool, work, attempt + 1);
 }
 
 /** Crea la base (si el usuario tiene permiso) y las tablas que falten. */
@@ -67,6 +73,9 @@ export async function migrate(): Promise<void> {
     for (const statement of schema.split(';')) {
       if (statement.trim()) await conn.query(statement);
     }
+    // La primera versión guardaba los PIN legibles; se descartan y cada persona crea uno nuevo.
+    const [oldPin] = await conn.query<RowDataPacket[]>("SHOW COLUMNS FROM users LIKE 'pin'");
+    if (oldPin.length > 0) await conn.query('ALTER TABLE users DROP COLUMN pin');
   } finally {
     await conn.end();
   }

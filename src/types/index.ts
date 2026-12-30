@@ -33,7 +33,6 @@ export interface User {
   departmentCode?: string; // Código/abreviatura del área o departamento (ej. SI, GC, OP)
   country: string;
   avatarUrl?: string;
-  pin: string; // for signature confirmation
   isActive: boolean;
 }
 

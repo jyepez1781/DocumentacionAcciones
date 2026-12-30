@@ -36,4 +36,15 @@ export interface Dataset {
 export interface SystemState extends Dataset {
   /** Versión de cada acción, para detectar ediciones simultáneas. */
   versions: Record<string, number>;
+  /** Usuario de la sesión. */
+  currentUserId: string;
+}
+
+/** Datos de la sesión iniciada. */
+export interface SessionInfo {
+  userId: string;
+  userName: string;
+  /** Debe crear su contraseña o su PIN antes de continuar. */
+  setupRequired: boolean;
+  needsPin: boolean;
 }

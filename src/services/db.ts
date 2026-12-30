@@ -29,7 +29,8 @@ import {
   INITIAL_AUDIT_LOGS,
 } from './seedData';
 import { generateUUID } from './crypto';
-import { api } from './api';
+import { ApiError, api } from './api';
+import { AccessPolicy } from './accessPolicy';
 import { SystemState } from '../types/state';
 
 const STORAGE_KEYS = {
@@ -45,7 +46,6 @@ const STORAGE_KEYS = {
   DOC_INFO: 'sgam_doc_info_v1',
   AUDIT: 'sgam_audit_logs_v1',
   NOTIFICATIONS: 'sgam_notifications_v1',
-  CURRENT_USER: 'sgam_current_user_v1',
 };
 
 /** Copia en memoria de los datos de MySQL, para que las pantallas lean de forma inmediata. */
@@ -61,6 +61,21 @@ class MemoryCache {
   }
 }
 
+interface SavedAction {
+  version: number;
+  action: ImprovementAction;
+  audit: AuditRecord | null;
+}
+
+export interface SignatureRequestBody {
+  stage: ElectronicSignature['stage'];
+  pin: string;
+  comment?: string;
+  /** Solo para la autorización. */
+  decision?: 'SI' | 'NO';
+  justification?: string;
+}
+
 const REFRESH_INTERVAL_MS = 30_000;
 const seg = encodeURIComponent;
 
@@ -69,11 +84,13 @@ const seg = encodeURIComponent;
  * aplica primero en ella y se envía al servidor en orden. Si el servidor rechaza un
  * cambio, se avisa al usuario y se recargan los datos reales.
  */
-class StorageEngine {
+class StorageEngine extends AccessPolicy {
   private listeners: Set<() => void> = new Set();
   private errorListeners: Set<(message: string) => void> = new Set();
   private cache = new MemoryCache();
   private versions: Record<string, number> = {};
+  private currentUserId = '';
+  private sessionEndListener: () => void = () => {};
 
   private queue: Promise<void> = Promise.resolve();
   private pendingWrites = 0;
@@ -89,6 +106,11 @@ class StorageEngine {
   public subscribeErrors(callback: (message: string) => void): () => void {
     this.errorListeners.add(callback);
     return () => this.errorListeners.delete(callback);
+  }
+
+  /** Se llama cuando el servidor indica que la sesión ya no es válida. */
+  public onSessionEnd(callback: () => void): void {
+    this.sessionEndListener = callback;
   }
 
   private notify() {
@@ -120,6 +142,12 @@ class StorageEngine {
 
   /** Devuelve true si algo cambió respecto de la copia en memoria. */
   private applyState(state: SystemState): boolean {
+    if (this.currentUserId && this.currentUserId !== state.currentUserId) {
+      // Se inició sesión con otra cuenta en otra pestaña: no se mezclan los datos de ambas.
+      window.location.reload();
+      return false;
+    }
+    this.currentUserId = state.currentUserId;
     this.versions = state.versions;
     const entries: Array<[string, unknown]> = [
       [STORAGE_KEYS.ACTIONS, state.actions],
@@ -156,6 +184,7 @@ class StorageEngine {
       this.needsRefresh = false;
       if (this.applyState(state)) this.notify();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) this.sessionEndListener();
       console.error('No se pudieron actualizar los datos', err);
     }
   }
@@ -211,7 +240,7 @@ class StorageEngine {
     return this.getActions().find((a) => a.id === id || a.folio === id);
   }
 
-  public saveAction(action: ImprovementAction, user: User, actionSummary: string): void {
+  public saveAction(action: ImprovementAction, actionSummary: string): void {
     const actions = this.getActions();
     const index = actions.findIndex((a) => a.id === action.id);
     
@@ -224,19 +253,45 @@ class StorageEngine {
     this.cache.setItem(STORAGE_KEYS.ACTIONS, JSON.stringify(actions));
     const payload: ImprovementAction = JSON.parse(JSON.stringify(action));
     this.enqueue(async () => {
-      const result = await api<{ version: number; audit: AuditRecord }>('PUT', `/actions/${seg(payload.id)}`, {
+      this.acceptSaved(await api<SavedAction>('PUT', `/actions/${seg(payload.id)}`, {
         action: payload,
         baseVersion: this.versions[payload.id] ?? null,
-        userId: user.id,
         summary: actionSummary,
-      });
-      this.versions[payload.id] = result.version;
-      this.prependAudit(result.audit);
+      }));
     });
     this.notify();
   }
 
-  public deleteDraftAction(id: string, user: User): boolean {
+  /** Reemplaza la copia local por la que guardó el servidor, que completa autores, fechas y versiones. */
+  private acceptSaved(result: SavedAction): void {
+    const { action, version, audit } = result;
+    this.versions[action.id] = version;
+    if (audit) this.prependAudit(audit);
+    // Si quedan cambios por enviar, la copia local ya es más reciente.
+    if (this.pendingWrites > 1) return;
+    this.cache.setItem(
+      STORAGE_KEYS.ACTIONS,
+      JSON.stringify(this.getActions().map((a) => (a.id === action.id ? action : a)))
+    );
+    this.notify();
+  }
+
+  /** Firma una etapa. El servidor comprueba el PIN y los permisos, y genera la firma. */
+  public async signAction(actionId: string, signature: SignatureRequestBody): Promise<void> {
+    await this.queue;
+    this.pendingWrites++;
+    this.writeCount++;
+    try {
+      this.acceptSaved(await api<SavedAction>('POST', `/actions/${seg(actionId)}/signatures`, {
+        ...signature,
+        baseVersion: this.versions[actionId] ?? null,
+      }));
+    } finally {
+      this.pendingWrites--;
+    }
+  }
+
+  public deleteDraftAction(id: string): boolean {
     const actions = this.getActions();
     const action = actions.find((a) => a.id === id);
     if (!action) return false;
@@ -247,7 +302,7 @@ class StorageEngine {
     const filtered = actions.filter((a) => a.id !== id);
     this.cache.setItem(STORAGE_KEYS.ACTIONS, JSON.stringify(filtered));
     this.enqueue(async () => {
-      const result = await api<{ audit: AuditRecord }>('DELETE', `/actions/${seg(id)}`, { userId: user.id });
+      const result = await api<{ audit: AuditRecord }>('DELETE', `/actions/${seg(id)}`);
       delete this.versions[id];
       this.prependAudit(result.audit);
     });
@@ -415,6 +470,13 @@ class StorageEngine {
     }
   }
 
+  /** Genera una contraseña temporal para el usuario y la devuelve; no se puede volver a consultar. */
+  public async resetUserPassword(userId: string): Promise<string> {
+    await this.queue;
+    const { temporaryPassword } = await api<{ temporaryPassword: string }>('POST', `/users/${seg(userId)}/password-reset`, {});
+    return temporaryPassword;
+  }
+
   public deleteUser(userId: string): boolean {
     const users = this.getUsers();
     const filtered = users.filter((u) => u.id !== userId);
@@ -458,69 +520,8 @@ class StorageEngine {
     }
   }
 
-  // El usuario elegido es propio de cada navegador; aquí solo se guarda su identificador.
   public getCurrentUser(): User {
-    const users = this.getUsers();
-    try {
-      const data = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
-      const id = data ? JSON.parse(data).id : null;
-      return users.find((u) => u.id === id) || users[0];
-    } catch {
-      return users[0];
-    }
-  }
-
-  public setCurrentUser(user: User): void {
-    localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify({ id: user.id }));
-    this.notify();
-  }
-
-  public getActiveRoleIds(user: User): RoleId[] {
-    if (!user || user.isActive === false) return [];
-    const roles = this.getRoles();
-    return roles
-      .filter((r) => r.isActive && user.roles.includes(r.id))
-      .map((r) => r.id);
-  }
-
-  public hasActiveRole(user: User, roleId: RoleId): boolean {
-    return this.getActiveRoleIds(user).includes(roleId);
-  }
-
-  public hasPermission(user: User, permissionId: string): boolean {
-    if (!user || user.isActive === false) return false;
-    const activeRoles = this.getRoles().filter(
-      (r) => r.isActive && user.roles.includes(r.id)
-    );
-    return activeRoles.some((r) => r.permissions.includes(permissionId));
-  }
-
-  public canCreateAction(user: User): boolean {
-    return this.hasPermission(user, 'crear_acciones');
-  }
-
-  public canAdminCatalogs(user: User): boolean {
-    return this.hasPermission(user, 'administrar_catalogos');
-  }
-
-  public canAdminUsersAndRoles(user: User): boolean {
-    return this.hasPermission(user, 'administrar_usuarios');
-  }
-
-  public canAccessConfig(user: User): boolean {
-    return this.canAdminCatalogs(user) || this.canAdminUsersAndRoles(user);
-  }
-
-  public canViewAudit(user: User): boolean {
-    return this.hasPermission(user, 'consultar_auditoria');
-  }
-
-  public canExportData(user: User): boolean {
-    return this.hasPermission(user, 'exportar_datos');
-  }
-
-  public canPrintOfficial(user: User): boolean {
-    return this.hasPermission(user, 'imprimir_oficial');
+    return this.getUsers().find((u) => u.id === this.currentUserId)!;
   }
 
   // --- CATALOGS ---
@@ -758,239 +759,25 @@ class StorageEngine {
   }
 
   // --- DEPARTMENT, VISIBILITY, SHARING & SIGNATURE REQUEST ENGINE ---
-  private normalizeText(val: string | undefined): string {
-    return (val || '')
-      .trim()
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
-  }
-
-  public getUserAreaInfo(user: User): { code: string; name: string } {
-    const areas = this.getAreas();
-    if (user.departmentCode) {
-      const byCode = areas.find((a) => a.code.trim().toUpperCase() === user.departmentCode!.trim().toUpperCase());
-      if (byCode) return { code: byCode.code.trim().toUpperCase(), name: byCode.name };
-    }
-
-    const normDept = this.normalizeText(user.department);
-    if (normDept) {
-      const exact = areas.find(
-        (a) =>
-          this.normalizeText(a.code) === normDept ||
-          this.normalizeText(a.name) === normDept ||
-          normDept.includes(this.normalizeText(a.name)) ||
-          this.normalizeText(a.name).includes(normDept)
-      );
-      if (exact) return { code: exact.code.trim().toUpperCase(), name: exact.name };
-
-      // Legacy aliases
-      if (normDept.includes('calidad')) {
-        const gc = areas.find((a) => a.code === 'GC');
-        if (gc) return { code: 'GC', name: gc.name };
-      }
-      if (normDept.includes('sistema') || normDept.includes('ti')) {
-        const si = areas.find((a) => a.code === 'SI');
-        if (si) return { code: 'SI', name: si.name };
-      }
-    }
-
-    return {
-      code: (user.departmentCode || user.department || 'GEN').trim().toUpperCase(),
-      name: user.department || 'General',
-    };
-  }
-
-  public getActionDepartmentInfo(action: ImprovementAction): { code: string; name: string } {
-    const areas = this.getAreas();
-    const actionCode = (action.area || '').trim().toUpperCase();
-    const matched = areas.find((a) => a.code.trim().toUpperCase() === actionCode);
-    if (matched) {
-      return { code: matched.code.trim().toUpperCase(), name: matched.name };
-    }
-    const normSec1 = this.normalizeText(action.section1.area);
-    const byName = areas.find((a) => this.normalizeText(a.name) === normSec1);
-    if (byName) {
-      return { code: byName.code.trim().toUpperCase(), name: byName.name };
-    }
-    return {
-      code: actionCode || 'GEN',
-      name: action.section1.area || actionCode || 'General',
-    };
-  }
-
-  public doesActionBelongToUserDepartment(action: ImprovementAction, user: User): boolean {
-    const userArea = this.getUserAreaInfo(user);
-    const actionArea = this.getActionDepartmentInfo(action);
-    if (userArea.code && actionArea.code && userArea.code === actionArea.code) {
-      return true;
-    }
-    const normUserDept = this.normalizeText(user.department);
-    const normActionDept = this.normalizeText(actionArea.name);
-    const normActionSec1 = this.normalizeText(action.section1.area);
-    return Boolean(
-      normUserDept &&
-        (normUserDept === normActionDept || normUserDept === normActionSec1)
-    );
-  }
-
-  public isUserCreator(action: ImprovementAction, user: User): boolean {
-    if (action.createdByUserId && action.createdByUserId === user.id) return true;
-    if (action.section1.signature?.userId === user.id) return true;
-    const normProp = this.normalizeText(action.section1.proponentName);
-    const normUser = this.normalizeText(user.name);
-    if (!normProp || !normUser) return false;
-    if (normProp === normUser || normUser.includes(normProp) || normProp.includes(normUser)) {
-      return true;
-    }
-    const propTokens = normProp.split(/\s+/).filter(Boolean);
-    const userTokens = normUser.split(/\s+/).filter(Boolean);
-    return (
-      propTokens.length >= 2 &&
-      propTokens.every((t) => userTokens.includes(t))
-    );
-  }
-
-  private matchesUserName(targetName: string | undefined, user: User): boolean {
-    const normTarget = this.normalizeText(targetName);
-    const normUser = this.normalizeText(user.name);
-    if (!normTarget || !normUser) return false;
-    if (normTarget === normUser || normUser.includes(normTarget) || normTarget.includes(normUser)) {
-      return true;
-    }
-    const tokens = normTarget.split(/\s+/).filter(Boolean);
-    const userTokens = normUser.split(/\s+/).filter(Boolean);
-    return tokens.length >= 2 && tokens.every((t) => userTokens.includes(t));
-  }
-
-  public getActionRelationForUser(action: ImprovementAction, user: User): {
-    canView: boolean;
-    isAdminOrAuditor: boolean;
-    isCreator: boolean;
-    isSameDepartment: boolean;
-    isSignatureRequestedPending: boolean;
-    isParticipantOrSigner: boolean;
-    isObserver: boolean;
-    observerRecord?: ActionObserver;
-    pendingSignatureStages: ElectronicSignature['stage'][];
-    bucket: 'mine' | 'shared' | 'global_only' | 'none';
-  } {
-    const isAdminOrAuditor =
-      this.hasActiveRole(user, 'admin') ||
-      this.hasActiveRole(user, 'auditor') ||
-      this.hasPermission(user, 'consultar_auditoria');
-    const isCreator = this.isUserCreator(action, user);
-    const isSameDepartment = this.doesActionBelongToUserDepartment(action, user);
-
-    const sigRequests = action.signatureRequests || [];
-    const userSigRequests = sigRequests.filter((sr) => sr.userId === user.id);
-    const pendingReqs = userSigRequests.filter((sr) => sr.status === 'pendiente');
-
-    const pendingStagesSet = new Set<ElectronicSignature['stage']>(
-      pendingReqs.map((r) => r.stage)
-    );
-
-    // Implicit signature request when stage is pending and user is the designated/roled signer
-    if (
-      action.status === 'pendiente_autorizacion' &&
-      !action.section4.signature &&
-      (this.matchesUserName(action.section4.authorizerName, user) || user.roles.includes('authorizer'))
-    ) {
-      pendingStagesSet.add('autorizacion');
-    }
-    if (
-      action.status === 'enviado_revision' &&
-      user.roles.includes('reviewer') &&
-      sigRequests.some((r) => r.stage === 'revision' && r.userId === user.id && r.status === 'pendiente')
-    ) {
-      pendingStagesSet.add('revision');
-    }
-    if (
-      action.status === 'en_implementacion' &&
-      !action.section5.implementationSignature &&
-      user.roles.includes('developer') &&
-      (sigRequests.some((r) => r.stage === 'implementacion_cierre' && r.userId === user.id && r.status === 'pendiente') ||
-        action.section5.activities.some(
-          (act) =>
-            this.matchesUserName(act.responsible, user) ||
-            (act.collaborators || []).some((c) => this.matchesUserName(c, user))
-        ))
-    ) {
-      pendingStagesSet.add('implementacion_cierre');
-    }
-    if (
-      (action.status === 'pendiente_evaluacion' || action.status === 'en_evaluacion') &&
-      !action.section6?.verifierSignature &&
-      ((action.section6?.verifierName && this.matchesUserName(action.section6.verifierName, user)) ||
-        sigRequests.some((r) => r.stage === 'evaluacion_efectividad' && r.userId === user.id && r.status === 'pendiente'))
-    ) {
-      pendingStagesSet.add('evaluacion_efectividad');
-    }
-
-    const signedByUser =
-      action.section1.signature?.userId === user.id ||
-      action.section4.signature?.userId === user.id ||
-      action.section5.implementationSignature?.userId === user.id ||
-      action.section6?.verifierSignature?.userId === user.id ||
-      (action.section4.signature && this.matchesUserName(action.section4.authorizerName, user)) ||
-      (action.section6?.verifierSignature && this.matchesUserName(action.section6.verifierName, user));
-
-    const involvedInActivities = action.section5.activities.some(
-      (act) =>
-        this.matchesUserName(act.responsible, user) ||
-        (act.collaborators || []).some((c) => this.matchesUserName(c, user))
-    );
-
-    const isSignatureRequestedPending = pendingStagesSet.size > 0;
-    const isParticipantOrSigner = Boolean(
-      signedByUser ||
-        userSigRequests.length > 0 ||
-        isSignatureRequestedPending ||
-        involvedInActivities
-    );
-
-    const observerRecord = (action.sharedWith || []).find((obs) => obs.userId === user.id);
-    const isObserver = Boolean(observerRecord);
-
-    const isMine = isCreator || isSameDepartment || isParticipantOrSigner;
-    const canView = isMine || isObserver || isAdminOrAuditor;
-
-    let bucket: 'mine' | 'shared' | 'global_only' | 'none' = 'none';
-    if (isMine) bucket = 'mine';
-    else if (isObserver) bucket = 'shared';
-    else if (isAdminOrAuditor) bucket = 'global_only';
-
-    return {
-      canView,
-      isAdminOrAuditor,
-      isCreator,
-      isSameDepartment,
-      isSignatureRequestedPending,
-      isParticipantOrSigner,
-      isObserver,
-      observerRecord,
-      pendingSignatureStages: Array.from(pendingStagesSet),
-      bucket,
-    };
-  }
-
-  public getVisibleActionsForUser(actions: ImprovementAction[], user: User): ImprovementAction[] {
-    return actions.filter((a) => this.getActionRelationForUser(a, user).canView);
-  }
-
-  public isReadOnlyObserver(action: ImprovementAction, user: User): boolean {
-    const rel = this.getActionRelationForUser(action, user);
-    if (user.roles.includes('admin')) return false;
-    if (rel.isObserver && !rel.isCreator && !rel.isSameDepartment && !rel.isParticipantOrSigner) {
-      return true;
-    }
-    return false;
-  }
-
-  public canShareAction(action: ImprovementAction, user: User): boolean {
-    const rel = this.getActionRelationForUser(action, user);
-    if (user.roles.includes('admin')) return true;
-    return rel.isCreator || rel.isSameDepartment || rel.isParticipantOrSigner;
+  /** Solicitudes de revisión para cada revisor activo que aún no tenga una pendiente. */
+  public buildReviewRequests(action: ImprovementAction, requestedBy: User): SignatureRequest[] {
+    const existing = action.signatureRequests || [];
+    return this.getUsers()
+      .filter((u) => this.canBeAskedToSign(u, 'revision'))
+      .filter((u) => !existing.some((r) => r.userId === u.id && r.stage === 'revision' && r.status === 'pendiente'))
+      .map((u) => ({
+        id: `sigreq-rev-${u.id}-${Date.now()}`,
+        stage: 'revision',
+        userId: u.id,
+        userName: u.name,
+        userJobTitle: u.jobTitle,
+        userDepartment: this.getUserAreaInfo(u).name,
+        requestedByUserId: requestedBy.id,
+        requestedByUserName: requestedBy.name,
+        requestedAt: new Date().toISOString(),
+        status: 'pendiente',
+        note: 'Revisión técnica solicitada automáticamente al enviar propuesta.',
+      }));
   }
 
   public shareActionWithUsers(
@@ -1039,7 +826,7 @@ class StorageEngine {
       ],
     };
 
-    this.saveAction(updated, sharedBy, `Acción ${action.folio} compartida con ${addedObservers.length} observador(es): ${namesList}`);
+    this.saveAction(updated, `Acción ${action.folio} compartida con ${addedObservers.length} observador(es): ${namesList}`);
 
     for (const obs of addedObservers) {
       this.addNotification({
@@ -1081,7 +868,7 @@ class StorageEngine {
       ],
     };
 
-    this.saveAction(updated, removedBy, `Acceso de observador retirado a ${target.userName} en ${action.folio}`);
+    this.saveAction(updated, `Acceso de observador retirado a ${target.userName} en ${action.folio}`);
     return updated;
   }
 
@@ -1153,7 +940,7 @@ class StorageEngine {
       ],
     };
 
-    this.saveAction(updated, requestedBy, `Solicitud de firma (${stageLabels[stage]}) enviada a ${namesList} en ${action.folio}`);
+    this.saveAction(updated, `Solicitud de firma (${stageLabels[stage]}) enviada a ${namesList} en ${action.folio}`);
 
     for (const req of addedReqs) {
       this.addNotification({
@@ -1168,110 +955,6 @@ class StorageEngine {
     return updated;
   }
 
-  // --- WORKFLOW HELPERS ---
-  public canEditSection1To4(action: ImprovementAction, user: User): { allowed: boolean; reason?: string } {
-    if (this.isReadOnlyObserver(action, user)) {
-      return { allowed: false, reason: 'Su acceso en esta acción es de solo lectura (Observador).' };
-    }
-
-    if (action.status === 'cerrada' || action.status === 'cancelada') {
-      return { allowed: false, reason: 'El registro está cerrado o cancelado. Requiere solicitud formal de reapertura.' };
-    }
-
-    if (action.section4.decision === 'SI' || action.section4.signature) {
-      return { 
-        allowed: false, 
-        reason: 'Las secciones 1.0 a 4.0 están bloqueadas por firma de autorización. Modificaciones requieren una Solicitud Formal de Cambio.' 
-      };
-    }
-
-    if (action.status === 'borrador' || action.status === 'en_correccion') {
-      const hasEditPerm = this.hasPermission(user, 'editar_borradores');
-      const isCreatorOrDept =
-        (hasEditPerm && (this.isUserCreator(action, user) || this.doesActionBelongToUserDepartment(action, user))) ||
-        (this.hasActiveRole(user, 'admin') && hasEditPerm);
-      if (!isCreatorOrDept) {
-        return { allowed: false, reason: 'Su rol actual no tiene permiso para editar este borrador o devolución.' };
-      }
-      return { allowed: true };
-    }
-
-    return { allowed: false, reason: 'La acción está en flujo de revisión o autorización.' };
-  }
-
-  public canSignStage(action: ImprovementAction, stage: ElectronicSignature['stage'], user: User): { allowed: boolean; reason?: string } {
-    if (user.isActive === false) {
-      return { allowed: false, reason: 'Usuario inactivo en el sistema.' };
-    }
-    const rel = this.getActionRelationForUser(action, user);
-    const hasExplicitSigReq = (action.signatureRequests || []).some(
-      (sr) => sr.userId === user.id && sr.stage === stage && sr.status === 'pendiente'
-    );
-
-    if (this.isReadOnlyObserver(action, user) && !hasExplicitSigReq) {
-      return { allowed: false, reason: 'Su rol en esta acción es únicamente Observador (solo lectura).' };
-    }
-
-    // Stage-specific permission & segregation of duties checks
-    switch (stage) {
-      case 'propuesta': {
-        if (!this.hasPermission(user, 'crear_acciones') && !this.hasPermission(user, 'firmar_electronica') && !hasExplicitSigReq) {
-          return { allowed: false, reason: 'Su rol no tiene permiso para firmar la propuesta.' };
-        }
-        if (action.section1.signature) {
-          return { allowed: false, reason: 'La etapa de propuesta ya se encuentra firmada.' };
-        }
-        return { allowed: true };
-      }
-      case 'revision': {
-        if (!this.hasPermission(user, 'revisar_calidad') && !hasExplicitSigReq) {
-          return { allowed: false, reason: 'Su rol no tiene permiso de Revisión de Calidad para emitir esta firma.' };
-        }
-        if (action.status !== 'enviado_revision') {
-          return { allowed: false, reason: 'La acción no está en estado Enviado a Revisión.' };
-        }
-        return { allowed: true };
-      }
-      case 'autorizacion': {
-        if (!this.hasPermission(user, 'autorizar_directivo') && !hasExplicitSigReq) {
-          return { allowed: false, reason: 'Su rol no tiene permiso de Autorización Directiva para firmar la decisión.' };
-        }
-        // Segregation of duties: Proponent cannot authorize own action unless admin exception
-        if (rel.isCreator && !this.hasActiveRole(user, 'admin')) {
-          return { allowed: false, reason: 'Principio de segregación de funciones: El proponente no puede autorizar su propia acción de mejora.' };
-        }
-        if (action.section4.signature) {
-          return { allowed: false, reason: 'La etapa de autorización ya ha sido firmada.' };
-        }
-        return { allowed: true };
-      }
-      case 'implementacion_cierre': {
-        if (!this.hasPermission(user, 'gestionar_actividades') && !hasExplicitSigReq) {
-          return { allowed: false, reason: 'Su rol no tiene permiso para gestionar y cerrar implementación.' };
-        }
-        if (action.status !== 'en_implementacion') {
-          return { allowed: false, reason: 'La acción debe estar en estado En Implementación.' };
-        }
-        // Verify all mandatory activities are 100%
-        const pending = action.section5.activities.filter(a => a.progressPercentage < 100 && a.status !== 'cancelada');
-        if (pending.length > 0) {
-          return { allowed: false, reason: `Existen ${pending.length} actividad(es) con avance menor al 100%. Deben completarse antes de firmar.` };
-        }
-        return { allowed: true };
-      }
-      case 'evaluacion_efectividad': {
-        if (!this.hasPermission(user, 'verificar_efectividad') && !hasExplicitSigReq) {
-          return { allowed: false, reason: 'Su rol no tiene permiso para verificar efectividad.' };
-        }
-        if (action.status !== 'pendiente_evaluacion' && action.status !== 'en_evaluacion') {
-          return { allowed: false, reason: 'La acción debe estar lista para evaluación de efectividad.' };
-        }
-        return { allowed: true };
-      }
-      default:
-        return { allowed: false, reason: 'Etapa no válida.' };
-    }
-  }
 }
 
 export const db = new StorageEngine();

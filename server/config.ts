@@ -28,8 +28,10 @@ export function getDbConfig(): PoolOptions & { database: string } {
 }
 
 export const serverConfig = {
-  // La API aún no tiene inicio de sesión: por defecto solo escucha en este equipo.
+  // Por defecto solo escucha en este equipo; en red debe usarse detrás de HTTPS (ver README).
   host: process.env.HOST || '127.0.0.1',
   port: Number(process.env.PORT) || 3000,
   allowDemoReset: process.env.ALLOW_DEMO_RESET === 'true',
+  cookieSecure: process.env.COOKIE_SECURE === 'true',
+  trustProxy: Number(process.env.TRUST_PROXY) || 0,
 };

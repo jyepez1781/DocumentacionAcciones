@@ -18,9 +18,32 @@ Requiere Node.js 20.11 o superior y un servidor MySQL.
 3. Copie `.env.example` como `.env` y complete los datos `DB_*`.
 4. Cree las tablas con `npm run db:migrate`.
 5. Cargue los datos: `npm run db:seed` para los de demostración, o la importación descrita abajo.
-6. Inicie con `npm run dev` y abra http://localhost:3000.
+6. Genere las contraseñas temporales con `npm run db:password -- --all`. Se muestran una sola vez.
+7. Inicie con `npm run dev` y abra http://localhost:3000. En el primer ingreso cada persona crea su
+   contraseña y su PIN de firma.
 
 En producción: `npm run build` y luego `npm start`.
+
+## Cuentas y permisos
+
+- Se entra con el correo y la contraseña. La sesión dura 12 horas.
+- El servidor valida cada cambio con las mismas reglas que usa la pantalla (`src/services/accessPolicy.ts`) y
+  entrega a cada usuario solo las acciones que puede ver.
+- Las firmas las genera el servidor después de comprobar el PIN. Nadie puede ver las contraseñas ni los PIN:
+  se guardan como hash.
+- Para firmar la revisión, la autorización, el cierre o la evaluación hace falta el permiso del rol. Pedirle la
+  firma a alguien le da acceso a la acción, pero no ese permiso.
+- **Contraseña olvidada:** un administrador genera una temporal en Configuración > Usuarios. Si nadie puede
+  entrar, ejecute `npm run db:password -- correo@empresa.com` en el servidor.
+- Tras 8 contraseñas o 5 PIN incorrectos hay que esperar 15 minutos.
+
+Si ya tenía la base creada, ejecute de nuevo `npm run db:migrate`: agrega las tablas de cuentas y **elimina los
+PIN anteriores**, que se guardaban legibles.
+
+### Usarla en red
+
+Ponga un proxy con HTTPS (por ejemplo Nginx o Caddy) delante de `npm start` y configure `COOKIE_SECURE="true"` y
+`TRUST_PROXY="1"`. Sin HTTPS las contraseñas viajan legibles por la red.
 
 ## Traer los datos de la versión anterior
 
@@ -49,13 +72,14 @@ existente antes de importar.
 - `server/schema.sql`: tablas.
 - `server/store.ts` y `server/actionStore.ts`: lectura y escritura en MySQL.
 - `server/app.ts`: API (`/api/...`).
+- `server/auth.ts`: contraseñas, PIN y sesiones.
+- `server/actionRules.ts`: qué cambios de una acción se aceptan y cómo se firma.
 - `src/services/db.ts`: copia en memoria que usan las pantallas y envío de cambios a la API.
 
 `npm test` usa una base aparte, `<DB_NAME>_test`, que crea y elimina; el usuario de MySQL necesita permiso sobre ella.
 
 ## Limitaciones conocidas
 
-- **No hay inicio de sesión.** Cualquiera que llegue al servidor puede elegir usuario, leer los PIN y cambiar datos.
-  Los permisos y reglas de firma se validan en el navegador, no en el servidor.
+- El bloqueo por intentos fallidos se guarda en memoria y se reinicia con el servidor.
 - Los adjuntos guardan solo su nombre y tamaño, no el archivo.
 - Una notificación dirigida a todos se marca como leída para todos a la vez.
