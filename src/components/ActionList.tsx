@@ -2,11 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { ImprovementAction, ActionStatus, User, ActionTypeId } from '../types';
 import { db } from '../services/db';
 import { getActionTypeBadgeClasses } from '../services/actionTypeUtils';
-import { ShareActionModal } from './ShareActionModal';
 import {
   Plus,
   Search,
-  Printer,
   FileText,
   ChevronRight,
   ChevronLeft,
@@ -18,8 +16,6 @@ import {
   Users,
   PenTool,
   FolderOpen,
-  AlertTriangle,
-  X,
 } from 'lucide-react';
 
 interface ActionListProps {
@@ -28,7 +24,7 @@ interface ActionListProps {
   selectedTypeFilter?: string;
   onTypeFilterChange?: (typeId: string) => void;
   onSelectAction: (action: ImprovementAction) => void;
-  onOpenOfficialView: (action: ImprovementAction) => void;
+  onOpenAdvancedSearch: () => void;
   onCreateNewAction: (initialType?: ActionTypeId) => void;
 }
 
@@ -61,7 +57,7 @@ export const ActionList: React.FC<ActionListProps> = ({
   selectedTypeFilter,
   onTypeFilterChange,
   onSelectAction,
-  onOpenOfficialView,
+  onOpenAdvancedSearch,
   onCreateNewAction,
 }) => {
   const [activeTab, setActiveTab] = useState<ActionTab>('mine');
@@ -81,8 +77,6 @@ export const ActionList: React.FC<ActionListProps> = ({
   const [myScopeFilter, setMyScopeFilter] = useState<MyScopeFilter>('all');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
-  const [shareTargetAction, setShareTargetAction] = useState<ImprovementAction | null>(null);
-  const [permissionNotice, setPermissionNotice] = useState(false);
 
   const actionTypes = db.getActionTypes();
   const activeTypeMeta =
@@ -94,16 +88,6 @@ export const ActionList: React.FC<ActionListProps> = ({
     db.hasActiveRole(currentUser, 'auditor') ||
     db.hasPermission(currentUser, 'consultar_auditoria');
   const canCreate = db.canCreateAction(currentUser);
-  const canPrintOfficial = db.canPrintOfficial(currentUser);
-
-  const handleCreateClick = () => {
-    if (canCreate) {
-      setPermissionNotice(false);
-      onCreateNewAction(typeFilter !== 'all' ? (typeFilter as ActionTypeId) : undefined);
-    } else {
-      setPermissionNotice(true);
-    }
-  };
 
   // If user switches away from a global role while on 'global' tab, fallback to 'mine'
   useEffect(() => {
@@ -242,7 +226,6 @@ export const ActionList: React.FC<ActionListProps> = ({
     const rel = db.getActionRelationForUser(action, currentUser);
     const deptInfo = db.getActionDepartmentInfo(action);
     const typeMeta = db.getActionTypeMeta(action);
-    const canShare = db.canShareAction(action, currentUser);
     const observerCount = (action.sharedWith || []).length;
 
     return (
@@ -392,28 +375,6 @@ export const ActionList: React.FC<ActionListProps> = ({
 
         {/* Right Column: Action Buttons */}
         <div className="flex flex-wrap items-center gap-2 shrink-0 self-end md:self-center">
-          {canShare && (
-            <button
-              onClick={() => setShareTargetAction(action)}
-              className="px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Compartir acción con observadores"
-            >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>Compartir</span>
-            </button>
-          )}
-
-          {canPrintOfficial && (
-            <button
-              onClick={() => onOpenOfficialView(action)}
-              className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Ver Formato Oficial Imprimible"
-            >
-              <Printer className="w-3.5 h-3.5 text-slate-600" />
-              <span>Formato Oficial</span>
-            </button>
-          )}
-
           <button
             onClick={() => onSelectAction(action)}
             className="px-4 py-1.5 text-xs font-bold text-white bg-[#1B3B82] hover:bg-[#152E68] rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -453,13 +414,17 @@ export const ActionList: React.FC<ActionListProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={handleCreateClick}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#F25C05] hover:bg-[#D94E04] rounded-lg shadow-xs transition-colors shrink-0 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>{activeTypeMeta ? `Nueva ${activeTypeMeta.name}` : 'Crear Nueva Acción'}</span>
-        </button>
+        {canCreate && (
+          <button
+            onClick={() =>
+              onCreateNewAction(typeFilter !== 'all' ? (typeFilter as ActionTypeId) : undefined)
+            }
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#F25C05] hover:bg-[#D94E04] rounded-lg shadow-xs transition-colors shrink-0 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{activeTypeMeta ? `Nueva ${activeTypeMeta.name}` : 'Crear Nueva Acción'}</span>
+          </button>
+        )}
       </div>
 
       {/* Prominent Action Type Consultation Switcher */}
@@ -513,27 +478,6 @@ export const ActionList: React.FC<ActionListProps> = ({
         </div>
       </div>
 
-      {permissionNotice && !canCreate && (
-        <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-start justify-between gap-3 text-xs text-amber-900">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-            <div>
-              <span className="font-bold">Permiso requerido para crear acciones:</span>{' '}
-              El usuario activo (<strong>{currentUser.name}</strong>) no cuenta con el permiso{' '}
-              <em>«Crear nuevas acciones de mejora»</em>. Cambia a un usuario Proponente o Administrador en el menú superior, o habilita este permiso en <strong>Configuración → Roles</strong>.
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setPermissionNotice(false)}
-            className="p-1 text-amber-700 hover:text-amber-950 rounded cursor-pointer"
-            aria-label="Cerrar aviso"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
       {/* Filter and search toolbar */}
       <div className="p-4 bg-white border border-slate-200 rounded-xl shadow-xs space-y-3">
         <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3">
@@ -547,22 +491,6 @@ export const ActionList: React.FC<ActionListProps> = ({
               placeholder="Buscar por folio, proceso, área, proponente o descripción..."
               className="w-full text-xs pl-9 pr-3 py-2 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-orange-500"
             />
-          </div>
-
-          {/* Action Type filter */}
-          <div className="w-full md:w-48">
-            <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
-              className="w-full text-xs px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-hidden focus:ring-2 focus:ring-orange-500"
-            >
-              <option value="all">Todos los tipos</option>
-              {actionTypes.map((t) => (
-                <option key={t.id} value={t.id}>
-                  [{t.code}] {t.name}
-                </option>
-              ))}
-            </select>
           </div>
 
           {/* Status filter */}
@@ -620,25 +548,14 @@ export const ActionList: React.FC<ActionListProps> = ({
           </div>
         </div>
 
-        {/* Summary strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pt-1 border-t border-slate-100">
-          <div className="flex flex-wrap items-center gap-3">
-            <span>
-              Mis Acciones / Depto.: <strong className="text-slate-900">{myActionsAll.length}</strong>
-            </span>
-            <span>·</span>
-            <span>
-              Compartidas Conmigo: <strong className="text-blue-700">{sharedWithMeActions.length}</strong>
-            </span>
-            {isGlobalRole && (
-              <>
-                <span>·</span>
-                <span>
-                  Otras Áreas (Global): <strong className="text-slate-700">{globalOnlyActions.length}</strong>
-                </span>
-              </>
-            )}
-          </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs pt-2 border-t border-slate-100">
+          <button
+            type="button"
+            onClick={onOpenAdvancedSearch}
+            className="font-semibold text-[#1B3B82] hover:underline cursor-pointer"
+          >
+            Búsqueda avanzada
+          </button>
 
           {(searchTerm || typeFilter !== 'all' || statusFilter !== 'all' || processFilter !== 'all') && (
             <button
@@ -1009,17 +926,6 @@ export const ActionList: React.FC<ActionListProps> = ({
             </button>
           </div>
         </div>
-      )}
-
-      {/* Share Modal */}
-      {shareTargetAction && (
-        <ShareActionModal
-          isOpen={!!shareTargetAction}
-          onClose={() => setShareTargetAction(null)}
-          action={shareTargetAction}
-          currentUser={currentUser}
-          onActionUpdated={(updated) => setShareTargetAction(updated)}
-        />
       )}
     </div>
   );

@@ -3,13 +3,13 @@ import { ImprovementAction, User } from '../types';
 import { db } from '../services/db';
 import { getActionTypeBadgeClasses } from '../services/actionTypeUtils';
 import { 
+  ArrowLeft,
   Search, 
   Filter, 
   Download, 
   Bookmark, 
   X, 
   ChevronRight, 
-  Printer, 
   FileSpreadsheet,
   Check,
   Calendar,
@@ -20,14 +20,14 @@ interface AdvancedSearchProps {
   actions: ImprovementAction[];
   currentUser: User;
   onSelectAction: (action: ImprovementAction) => void;
-  onOpenOfficialView: (action: ImprovementAction) => void;
+  onBack: () => void;
 }
 
 export const AdvancedSearch: React.FC<AdvancedSearchProps> = ({
   actions,
   currentUser,
   onSelectAction,
-  onOpenOfficialView,
+  onBack,
 }) => {
   // Query state
   const [query, setQuery] = useState('');
@@ -157,14 +157,25 @@ export const AdvancedSearch: React.FC<AdvancedSearchProps> = ({
       
       {/* Header */}
       <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-lg font-bold text-[#0F1E3D] tracking-tight flex items-center gap-2">
-            <Search className="w-5 h-5 text-[#F25C05]" />
-            <span>Motor de Búsqueda Global y Consulta Avanzada</span>
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Localice acciones por texto completo, indicadores, firmantes, procesos, rangos de fechas y estado de efectividad.
-          </p>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            title="Volver a Acciones"
+            aria-label="Volver a Acciones"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-lg font-bold text-[#0F1E3D] tracking-tight flex items-center gap-2">
+              <Search className="w-5 h-5 text-[#F25C05]" />
+              <span>Motor de Búsqueda Global y Consulta Avanzada</span>
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Localice acciones por texto completo, indicadores, firmantes, procesos, rangos de fechas y estado de efectividad.
+            </p>
+          </div>
         </div>
 
         {db.canExportData(currentUser) && (
@@ -402,15 +413,6 @@ export const AdvancedSearch: React.FC<AdvancedSearchProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0 self-end md:self-center">
-              {db.canPrintOfficial(currentUser) && (
-                <button
-                  onClick={() => onOpenOfficialView(action)}
-                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg flex items-center gap-1"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Formato</span>
-                </button>
-              )}
               <button
                 onClick={() => onSelectAction(action)}
                 className="px-4 py-1.5 text-xs font-bold text-white bg-[#1B3B82] hover:bg-[#152E68] rounded-lg shadow-xs flex items-center gap-1 cursor-pointer"

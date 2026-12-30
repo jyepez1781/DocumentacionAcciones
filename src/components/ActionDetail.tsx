@@ -510,16 +510,6 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
             </>
           )}
 
-          {isSection1To4Locked && !isReadOnlyMode && canRequestChanges && (
-            <button
-              onClick={() => setIsChangeReqModalOpen(true)}
-              className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <GitPullRequest className="w-3.5 h-3.5" />
-              <span>Solicitar Cambio</span>
-            </button>
-          )}
-
           {canPrintOfficial && (
             <button
               onClick={() => onOpenOfficialView(action)}

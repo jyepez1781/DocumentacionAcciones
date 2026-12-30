@@ -238,7 +238,7 @@ export const SystemHelpModal: React.FC<SystemHelpModalProps> = ({ isOpen, onClos
               <div className="p-2 bg-slate-50 border rounded">• Modal de Firma Electrónica con PIN y QR</div>
               <div className="p-2 bg-slate-50 border rounded">• Gestión Dinámica de Actividades y Semáforo</div>
               <div className="p-2 bg-slate-50 border rounded">• Solicitudes Formales de Cambio (Control de Versiones)</div>
-              <div className="p-2 bg-slate-50 border rounded">• Búsqueda Avanzada y Exportación CSV</div>
+              <div className="p-2 bg-slate-50 border rounded">• Búsqueda Avanzada y Exportación CSV (desde Acciones)</div>
               <div className="p-2 bg-slate-50 border rounded">• Mantenimiento de Catálogos (Procesos, Áreas, Sedes, Folio)</div>
               <div className="p-2 bg-slate-50 border rounded">• Pista Inmutable de Auditoría</div>
             </div>

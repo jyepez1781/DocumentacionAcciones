@@ -168,7 +168,6 @@ export default function App({ onOpenAccount, onLogout }: AppProps) {
       {/* Left Enterprise Navy Sidebar */}
       <Sidebar
         currentTab={currentTab}
-        selectedTypeFilter={actionListTypeFilter}
         isDetailActive={isDetailActive}
         isCollapsed={isSidebarCollapsed}
         isMobileOpen={isMobileSidebarOpen}
@@ -177,11 +176,6 @@ export default function App({ onOpenAccount, onLogout }: AppProps) {
         onCloseMobile={() => setIsMobileSidebarOpen(false)}
         onNavigate={handleSidebarNavigate}
         onOpenHelp={() => setIsHelpModalOpen(true)}
-        onOpenOfficialSample={() => {
-          const officialAction =
-            actions.find((a) => a.folio === 'ECU-SI-AM-26-001') || actions[0];
-          if (officialAction) handleOpenOfficialView(officialAction);
-        }}
       />
 
       {/* Right Workspace Column */}
@@ -222,56 +216,57 @@ export default function App({ onOpenAccount, onLogout }: AppProps) {
               onOpenOfficialView={(act) => handleOpenOfficialView(act)}
               onUpdateAction={handleUpdateAction}
             />
-          ) : (
-            <>
-              {currentTab === 'dashboard' && (
-                <Dashboard
-                  actions={actions}
-                  currentUser={currentUser}
-                  onSelectAction={handleSelectAction}
-                  onNavigateToTab={handleSidebarNavigate}
-                  onCreateNewAction={() => handleCreateNewAction()}
-                />
-              )}
+          ) : null}
 
-              {currentTab === 'actions' && (
-                <ActionList
-                  actions={actions}
-                  currentUser={currentUser}
-                  selectedTypeFilter={actionListTypeFilter}
-                  onTypeFilterChange={setActionListTypeFilter}
-                  onSelectAction={handleSelectAction}
-                  onOpenOfficialView={handleOpenOfficialView}
-                  onCreateNewAction={handleCreateNewAction}
-                />
-              )}
+          {/* Queda montada bajo el expediente para conservar filtros y página al volver */}
+          <div className={isDetailActive ? 'hidden' : undefined}>
+            {currentTab === 'dashboard' && (
+              <Dashboard
+                actions={actions}
+                currentUser={currentUser}
+                onSelectAction={handleSelectAction}
+                onNavigateToTab={handleSidebarNavigate}
+                onCreateNewAction={() => handleCreateNewAction()}
+              />
+            )}
 
-              {currentTab === 'baskets' && (
-                <TaskBaskets
-                  actions={actions}
-                  currentUser={currentUser}
-                  onSelectAction={handleSelectAction}
-                />
-              )}
+            {currentTab === 'actions' && (
+              <ActionList
+                actions={actions}
+                currentUser={currentUser}
+                selectedTypeFilter={actionListTypeFilter}
+                onTypeFilterChange={setActionListTypeFilter}
+                onSelectAction={handleSelectAction}
+                onOpenAdvancedSearch={() => handleSidebarNavigate('search')}
+                onCreateNewAction={handleCreateNewAction}
+              />
+            )}
 
-              {currentTab === 'search' && (
-                <AdvancedSearch
-                  actions={actions}
-                  currentUser={currentUser}
-                  onSelectAction={handleSelectAction}
-                  onOpenOfficialView={handleOpenOfficialView}
-                />
-              )}
+            {currentTab === 'baskets' && (
+              <TaskBaskets
+                actions={actions}
+                currentUser={currentUser}
+                onSelectAction={handleSelectAction}
+              />
+            )}
 
-              {currentTab === 'catalogs' && db.canAccessConfig(currentUser) && (
-                <AdminCatalogs currentUser={currentUser} />
-              )}
+            {currentTab === 'search' && (
+              <AdvancedSearch
+                actions={actions}
+                currentUser={currentUser}
+                onSelectAction={handleSelectAction}
+                onBack={() => setCurrentTab('actions')}
+              />
+            )}
 
-              {currentTab === 'audit' && db.canViewAudit(currentUser) && (
-                <AuditView currentUser={currentUser} />
-              )}
-            </>
-          )}
+            {currentTab === 'catalogs' && db.canAccessConfig(currentUser) && (
+              <AdminCatalogs currentUser={currentUser} />
+            )}
+
+            {currentTab === 'audit' && db.canViewAudit(currentUser) && (
+              <AuditView currentUser={currentUser} />
+            )}
+          </div>
         </main>
 
         {/* Quiet Corporate Footer */}
