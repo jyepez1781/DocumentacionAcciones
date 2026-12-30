@@ -22,7 +22,7 @@ export const ActivityModal: React.FC<ActivityModalProps> = ({
 }) => {
   const [activity, setActivity] = useState(activityToEdit?.activity || '');
   const [description, setDescription] = useState(activityToEdit?.description || '');
-  const [responsible, setResponsible] = useState(activityToEdit?.responsible || 'Sistemas / Desarrollo');
+  const [responsible, setResponsible] = useState(activityToEdit?.responsible || '');
   const [plannedStartDate, setPlannedStartDate] = useState(activityToEdit?.plannedStartDate || new Date().toISOString().slice(0, 10));
   const [plannedEndDate, setPlannedEndDate] = useState(activityToEdit?.plannedEndDate || '');
   const [realStartDate, setRealStartDate] = useState(activityToEdit?.realStartDate || '');
@@ -47,7 +47,7 @@ export const ActivityModal: React.FC<ActivityModalProps> = ({
       {
         id: `att-${generateUUID()}`,
         name: newAttachmentName.trim(),
-        size: '1.2 MB',
+        size: 'Solo nombre',
         uploadedAt: new Date().toISOString(),
         uploadedBy: currentUser.name,
       },
@@ -136,7 +136,7 @@ export const ActivityModal: React.FC<ActivityModalProps> = ({
         </div>
 
         {/* Scrollable Form */}
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto flex-1">
+        <form id="actividad" onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto flex-1">
           
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -394,7 +394,8 @@ export const ActivityModal: React.FC<ActivityModalProps> = ({
             Cancelar
           </button>
           <button
-            onClick={handleSubmit}
+            type="submit"
+            form="actividad"
             className="px-5 py-2 text-xs font-bold text-white bg-orange-600 hover:bg-orange-700 rounded-lg shadow-xs"
           >
             Guardar Actividad

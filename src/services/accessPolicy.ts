@@ -7,6 +7,7 @@ import type {
   SystemRole,
   User,
 } from '../types';
+import { formatData, formatOf, isCorrectionOnly } from './actionFormats';
 
 /**
  * Reglas de acceso, únicas para el navegador y el servidor. El navegador las usa para
@@ -236,6 +237,8 @@ export abstract class AccessPolicy {
 
     const signedByUser =
       action.section1.signature?.userId === user.id ||
+      action.auditeeSignature?.userId === user.id ||
+      (action.followUps ?? []).some((f) => f.signature?.userId === user.id) ||
       action.section4.signature?.userId === user.id ||
       action.section5.implementationSignature?.userId === user.id ||
       action.section6?.verifierSignature?.userId === user.id ||
@@ -309,12 +312,20 @@ export abstract class AccessPolicy {
       autorizacion: 'autorizar_directivo',
       implementacion_cierre: 'gestionar_actividades',
       evaluacion_efectividad: 'verificar_efectividad',
+      seguimiento_1: 'verificar_efectividad',
+      seguimiento_2: 'verificar_efectividad',
     };
     return user.isActive && this.hasPermission(user, required[stage] ?? 'ver_acciones');
   }
 
   private countPendingActivities(action: ImprovementAction): number {
     return action.section5.activities.filter((a) => a.progressPercentage < 100 && a.status !== 'cancelada').length;
+  }
+
+  /** Actividades al 100%. Sin actividades solo se cierra la correctiva que no requiere acción correctiva. */
+  private isImplementationComplete(action: ImprovementAction): boolean {
+    return this.countPendingActivities(action) === 0
+      && (action.section5.activities.length > 0 || isCorrectionOnly(action));
   }
 
   /** Permiso de rol más acceso a la acción, sin ser solo observador. */
@@ -346,8 +357,9 @@ export abstract class AccessPolicy {
   public canRegisterEvaluation(action: ImprovementAction, user: User): boolean {
     const isReady =
       action.status === 'pendiente_evaluacion' ||
-      (action.status === 'en_implementacion' && this.countPendingActivities(action) === 0);
-    return isReady && !action.section6 && this.canActOn(action, user, 'verificar_efectividad');
+      (action.status === 'en_implementacion' && this.isImplementationComplete(action));
+    const hasFollowUp = formatOf(action) !== 'correctiva' || (action.followUps ?? []).length > 0;
+    return isReady && hasFollowUp && !action.section6 && this.canActOn(action, user, 'verificar_efectividad');
   }
 
   public canRequestChanges(action: ImprovementAction, user: User): boolean {
@@ -433,6 +445,37 @@ export abstract class AccessPolicy {
         }
         return { allowed: true };
       }
+      case 'auditado': {
+        if (formatOf(action) !== 'correctiva') {
+          return { allowed: false, reason: 'Este formato no tiene firma de auditado.' };
+        }
+        if (formatData(action).auditadoUserId !== user.id) {
+          return { allowed: false, reason: 'Solo firma la persona registrada como Auditado / Responsable del área.' };
+        }
+        if (['borrador', 'en_correccion', 'cerrada', 'cancelada'].includes(action.status)) {
+          return { allowed: false, reason: 'El auditado firma después de que la acción se envía a revisión y antes de su cierre.' };
+        }
+        if (action.auditeeSignature) {
+          return { allowed: false, reason: 'El auditado ya firmó.' };
+        }
+        return { allowed: true };
+      }
+      case 'seguimiento_1':
+      case 'seguimiento_2': {
+        if (formatOf(action) !== 'correctiva') {
+          return { allowed: false, reason: 'Este formato no tiene bloques de evaluación y seguimiento.' };
+        }
+        if (!this.hasPermission(user, 'verificar_efectividad')) {
+          return { allowed: false, reason: 'Su rol no tiene permiso para validar el seguimiento.' };
+        }
+        if (action.status !== 'en_implementacion' && action.status !== 'pendiente_evaluacion') {
+          return { allowed: false, reason: 'El seguimiento se registra durante la implementación o antes de evaluar la efectividad.' };
+        }
+        if ((action.followUps ?? []).length !== (stage === 'seguimiento_1' ? 0 : 1)) {
+          return { allowed: false, reason: 'Los seguimientos se registran en orden y una sola vez.' };
+        }
+        return { allowed: true };
+      }
       case 'revision': {
         if (!this.hasPermission(user, 'revisar_calidad')) {
           return { allowed: false, reason: 'Su rol no tiene permiso de Revisión de Calidad para emitir esta firma.' };
@@ -469,6 +512,9 @@ export abstract class AccessPolicy {
         const pending = this.countPendingActivities(action);
         if (pending > 0) {
           return { allowed: false, reason: `Existen ${pending} actividad(es) con avance menor al 100%. Deben completarse antes de firmar.` };
+        }
+        if (!this.isImplementationComplete(action)) {
+          return { allowed: false, reason: 'Registre al menos una actividad antes de cerrar la implementación.' };
         }
         return { allowed: true };
       }

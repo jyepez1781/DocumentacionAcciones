@@ -123,10 +123,10 @@ export function createApp(pool: Pool, options: AppOptions) {
       pool, action, req.body.baseVersion ?? null, session.userId, String(req.body.summary ?? '').slice(0, 1000), ip(req));
   }));
   api.post('/actions/:id/signatures', handle(async (req, session) => {
-    const { pin, baseVersion, stage, comment, decision, justification } = req.body ?? {};
+    const { pin, baseVersion, stage, comment, decision, justification, followUp } = req.body ?? {};
     await auth.verifyPin(pool, session.userId, pin);
     return store.signAction(
-      pool, req.params.id, baseVersion ?? null, session.userId, { stage, comment, decision, justification }, ip(req));
+      pool, req.params.id, baseVersion ?? null, session.userId, { stage, comment, decision, justification, followUp }, ip(req));
   }));
   api.delete('/actions/:id', handle((req, session) =>
     store.deleteDraftAction(pool, req.params.id, session.userId, ip(req))));

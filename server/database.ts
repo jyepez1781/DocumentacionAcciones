@@ -55,6 +55,33 @@ export async function transaction<T>(
   return transaction(pool, work, attempt + 1);
 }
 
+/**
+ * La primera versión usaba códigos provisionales para preventivas y correctivas. Se cambian por los de
+ * sus formatos, en el tipo y en sus acciones. Si un administrador ya puso otro código, no se toca.
+ */
+async function useOfficialFormats(conn: mysql.Connection): Promise<void> {
+  const formats = [
+    { type: 'preventiva', provisional: 'FR-GC-27', code: 'FR-GC-25', revision: 'REV. 02' },
+    { type: 'correctiva', provisional: 'FR-GC-28', code: 'FR-GC-07', revision: 'REV. 04' },
+  ];
+  await conn.beginTransaction();
+  try {
+    for (const { type, provisional, code, revision } of formats) {
+      const [updated] = await conn.query<ResultSetHeader>(
+        `UPDATE action_types SET document_code = ?, document_revision = ?, has_custom_template = TRUE
+         WHERE id = ? AND document_code = ? AND has_custom_template = FALSE`, [code, revision, type, provisional]);
+      if (updated.affectedRows === 0) continue;
+      await conn.query(
+        'UPDATE actions SET document_code = ?, document_revision = ? WHERE action_type_id = ? AND document_code = ?',
+        [code, revision, type, provisional]);
+    }
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  }
+}
+
 /** Crea la base (si el usuario tiene permiso) y las tablas que falten. */
 export async function migrate(): Promise<void> {
   const { database, ...server } = getDbConfig();
@@ -76,6 +103,9 @@ export async function migrate(): Promise<void> {
     // La primera versión guardaba los PIN legibles; se descartan y cada persona crea uno nuevo.
     const [oldPin] = await conn.query<RowDataPacket[]>("SHOW COLUMNS FROM users LIKE 'pin'");
     if (oldPin.length > 0) await conn.query('ALTER TABLE users DROP COLUMN pin');
+    const [closed] = await conn.query<RowDataPacket[]>("SHOW COLUMNS FROM action_evaluations LIKE 'non_conformity_closed'");
+    if (closed.length === 0) await conn.query('ALTER TABLE action_evaluations ADD COLUMN non_conformity_closed BOOLEAN NULL');
+    await useOfficialFormats(conn);
   } finally {
     await conn.end();
   }

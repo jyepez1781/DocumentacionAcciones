@@ -70,6 +70,18 @@ PIN anteriores**, que se guardaban legibles.
 Ponga un proxy con HTTPS (por ejemplo Nginx o Caddy) delante de `npm start` y configure `COOKIE_SECURE="true"` y
 `TRUST_PROXY="1"`. Sin HTTPS las contraseñas viajan legibles por la red.
 
+## Formatos de cada tipo de acción
+
+| Tipo | Formato | Recorrido |
+| --- | --- | --- |
+| Mejora | FR-GC-26 | firma, revisión, autorización Sí/No, implementación, evaluación |
+| Preventiva | FR-GC-25, bitácora | firma, revisión, implementación, evaluación de eficacia |
+| Correctiva | FR-GC-07 | firma de quien detectó, revisión, firma del auditado, implementación, uno o dos seguimientos, cierre |
+
+Los campos de cada formato y lo que falta para enviarlo a revisión se definen en `src/services/actionFormats.ts`.
+`npm run db:migrate` cambia los códigos provisionales FR-GC-27 y FR-GC-28 por los de los formatos, también en las
+acciones ya registradas. El resto de sus datos no cambia.
+
 ## Traer los datos de la versión anterior
 
 La versión anterior guardaba todo en el navegador (localStorage). Para llevar esos datos a MySQL:

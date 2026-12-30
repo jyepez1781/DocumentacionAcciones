@@ -2,7 +2,8 @@ import React from 'react';
 import { Printer, Download, ArrowLeft, Shield, CheckCircle, FileText } from 'lucide-react';
 import { ImprovementAction } from '../types';
 import { db } from '../services/db';
-import { SignatureStamp } from './SignatureStamp';
+import { formatDay, formatOf } from '../services/actionFormats';
+import { CorrectiveDocument, PreventiveLog, PrintedSignature } from './FormatDocuments';
 
 interface OfficialDocumentViewProps {
   action: ImprovementAction;
@@ -14,6 +15,7 @@ export const OfficialDocumentView: React.FC<OfficialDocumentViewProps> = ({
   onBack,
 }) => {
   const actionTypeMeta = db.getActionTypeMeta(action);
+  const format = formatOf(action);
   const handlePrint = () => {
     window.print();
   };
@@ -35,10 +37,10 @@ export const OfficialDocumentView: React.FC<OfficialDocumentViewProps> = ({
           <div>
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <FileText className="w-4 h-4 text-orange-600" />
-              Formato Oficial: {action.documentCode} - {action.folio}
+              {format === 'preventiva' ? `Bitácora de Acciones Preventivas: ${actionTypeMeta.documentCode}` : `Formato Oficial: ${action.documentCode} - ${action.folio}`}
             </h2>
             <p className="text-xs text-slate-500">
-              Vista idéntica al documento oficial físico/digital (Páginas 1 y 2 con salto de impresión)
+              {format === 'preventiva' ? 'Todas las acciones preventivas a las que tiene acceso' : 'Vista para imprimir'}
             </p>
           </div>
         </div>
@@ -68,7 +70,9 @@ export const OfficialDocumentView: React.FC<OfficialDocumentViewProps> = ({
       </div>
 
       {/* OFFICIAL DOCUMENT CONTAINER (replicates the PDF) */}
-      <div className="max-w-[850px] mx-auto bg-white p-6 sm:p-10 shadow-lg border border-slate-300 print:shadow-none print:border-none print:p-0 print:m-0 print:max-w-none text-slate-900 font-sans text-xs">
+      {format === 'preventiva' && <PreventiveLog />}
+      {format === 'correctiva' && <CorrectiveDocument action={action} />}
+      {format === 'mejora' && <div className="max-w-[850px] mx-auto bg-white p-6 sm:p-10 shadow-lg border border-slate-300 print:shadow-none print:border-none print:p-0 print:m-0 print:max-w-none text-slate-900 font-sans text-xs">
         
         {/* ================= PAGE 1 ================= */}
         <div className="min-h-[1050px] border-2 border-slate-900 p-0 flex flex-col justify-between print:min-h-0 print:break-after-page">
@@ -94,7 +98,7 @@ export const OfficialDocumentView: React.FC<OfficialDocumentViewProps> = ({
                 <div className="mt-1 text-left">
                   <span className="font-bold text-[10px] block text-slate-700">PROCESO(S):</span>
                   <span className="font-bold text-[11px] text-slate-900 uppercase">
-                    {action.process}
+                    {[action.process, ...action.section1.relatedProcesses.filter((p) => p !== action.process)].join(', ')}
                   </span>
                 </div>
               </div>
@@ -131,11 +135,7 @@ export const OfficialDocumentView: React.FC<OfficialDocumentViewProps> = ({
                 <div className="col-span-6 p-1.5 flex items-center justify-between">
                   <span className="text-[10px] font-bold text-slate-700 self-start">Firma:</span>
                   <div className="ml-auto">
-                    <SignatureStamp
-                      signature={action.section1.signature}
-                      signerName={action.section1.proponentName}
-                      stageName="Propuesta"
-                    />
+                    <PrintedSignature signature={action.section1.signature} stageName="Propuesta" />
                   </div>
                 </div>
               </div>
@@ -202,11 +202,7 @@ export const OfficialDocumentView: React.FC<OfficialDocumentViewProps> = ({
                 <div className="col-span-6 p-1.5 flex items-center justify-between">
                   <span className="text-[10px] font-bold text-slate-700 self-start">Firma:</span>
                   <div className="ml-auto">
-                    <SignatureStamp
-                      signature={action.section4.signature}
-                      signerName={action.section4.authorizerName}
-                      stageName="Autorización"
-                    />
+                    <PrintedSignature signature={action.section4.signature} stageName="Autorización" />
                   </div>
                 </div>
               </div>
@@ -242,7 +238,7 @@ export const OfficialDocumentView: React.FC<OfficialDocumentViewProps> = ({
                           {act.responsible}
                         </td>
                         <td className="p-2 text-center font-mono align-top whitespace-nowrap">
-                          {act.plannedEndDate ? new Date(act.plannedEndDate).toLocaleDateString('es-EC') : 'Pendiente'}
+                          {formatDay(act.plannedEndDate) || 'Pendiente'}
                         </td>
                       </tr>
                     ))}
@@ -277,24 +273,20 @@ export const OfficialDocumentView: React.FC<OfficialDocumentViewProps> = ({
                 <div className="col-span-8 p-2 border-r-2 border-slate-900 flex flex-col justify-between">
                   <span className="text-[10px] font-bold text-slate-700">VERIFICO: NOMBRE Y FIRMA</span>
                   <span className="font-bold text-xs uppercase text-slate-900 mt-1">
-                    {action.section6?.verifierName || 'RUTH CASTILLO'}
+                    {action.section6?.verifierName}
                   </span>
                 </div>
                 <div className="col-span-4 p-2 bg-slate-50 flex flex-col justify-between">
                   <span className="text-[10px] font-bold text-slate-700">FECHA</span>
                   <span className="font-bold text-xs text-slate-900 font-mono mt-1">
-                    {action.section6?.evaluationDate || '22/07/2026'}
+                    {action.section6?.evaluationDate}
                   </span>
                 </div>
               </div>
 
               {/* Verifier signature stamp block */}
               <div className="p-3 border-t border-slate-900 flex items-center justify-end">
-                <SignatureStamp
-                  signature={action.section6?.verifierSignature}
-                  signerName={action.section6?.verifierName || 'RUTH ELIZABETH CASTILLO VALDEZ'}
-                  stageName="Verificación de Efectividad"
-                />
+                <PrintedSignature signature={action.section6?.verifierSignature} stageName="Verificación de Efectividad" />
               </div>
             </div>
           </div>
@@ -306,7 +298,7 @@ export const OfficialDocumentView: React.FC<OfficialDocumentViewProps> = ({
           </div>
         </div>
 
-      </div>
+      </div>}
     </div>
   );
 };

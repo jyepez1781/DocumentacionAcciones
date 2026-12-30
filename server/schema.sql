@@ -210,7 +210,8 @@ CREATE TABLE IF NOT EXISTS actions (
 
 CREATE TABLE IF NOT EXISTS action_signatures (
   action_id VARCHAR(150) NOT NULL,
-  -- Sección donde aparece la firma: propuesta | autorizacion | implementacion_cierre | evaluacion_efectividad
+  -- Lugar del formato donde aparece: propuesta | auditado | autorizacion | implementacion_cierre
+  -- | seguimiento_1 | seguimiento_2 | evaluacion_efectividad
   slot VARCHAR(40) NOT NULL,
   id VARCHAR(100) NOT NULL,
   stage VARCHAR(40) NOT NULL,
@@ -337,7 +338,19 @@ CREATE TABLE IF NOT EXISTS action_evaluations (
   complementary_action_required BOOLEAN NOT NULL DEFAULT FALSE,
   complementary_action_folio VARCHAR(100) NULL,
   next_review_date VARCHAR(40) NULL,
+  non_conformity_closed BOOLEAN NULL,
   CONSTRAINT fk_action_evaluations_action FOREIGN KEY (action_id) REFERENCES actions (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Correctiva: evaluaciones y seguimientos 1 y 2. La fecha y quien validó están en action_signatures.
+CREATE TABLE IF NOT EXISTS action_followups (
+  action_id VARCHAR(150) NOT NULL,
+  position TINYINT NOT NULL,
+  description TEXT NOT NULL,
+  evidence TEXT NULL,
+  complies BOOLEAN NOT NULL,
+  PRIMARY KEY (action_id, position),
+  CONSTRAINT fk_action_followups_action FOREIGN KEY (action_id) REFERENCES actions (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS action_observers (
