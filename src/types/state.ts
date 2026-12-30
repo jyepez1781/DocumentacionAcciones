@@ -7,6 +7,7 @@ import type {
   SystemNotification,
   SystemRole,
   User,
+  UserProcess,
 } from './index';
 
 export interface DocumentInfo {
@@ -21,7 +22,6 @@ export interface Dataset {
   actions: ImprovementAction[];
   users: User[];
   roles: SystemRole[];
-  processes: CatalogItem[];
   areas: CatalogItem[];
   sites: CatalogItem[];
   benefitTypes: CatalogItem[];
@@ -36,6 +36,8 @@ export interface Dataset {
 export interface SystemState extends Dataset {
   /** Versión de cada acción, para detectar ediciones simultáneas. */
   versions: Record<string, number>;
+  /** Los procesos que creó el usuario de la sesión. */
+  processes: UserProcess[];
   /** Usuario de la sesión. */
   currentUserId: string;
 }

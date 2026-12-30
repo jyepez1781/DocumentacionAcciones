@@ -165,6 +165,14 @@ export function createApp(pool: Pool, options: AppOptions) {
     return store.reserveFolio(pool, country, area, actionTypeId);
   }));
 
+  // --- Procesos: cada persona administra solo los suyos ---
+  api.post('/processes', allow('crear_acciones'), handle(async (req, session) => {
+    await store.createProcess(pool, req.body ?? {}, actor(req, session));
+  }));
+  api.delete('/processes/:id', allow('crear_acciones'), handle(async (req, session) => {
+    await store.deleteProcess(pool, req.params.id, actor(req, session));
+  }));
+
   // --- Configuración ---
   api.put('/folio-config', catalogs, handle(async (req, session) => {
     if (!req.body?.areaSequences) throw new StoreError(400, 'La configuración de folios está incompleta.');
@@ -183,7 +191,7 @@ export function createApp(pool: Pool, options: AppOptions) {
   api.put('/areas/:id', catalogs, handle(async (req, session) => {
     await store.saveArea(pool, bodyWithId(req), actor(req, session));
   }));
-  const catalogTables = { processes: 'processes', sites: 'sites', 'benefit-types': 'benefit_types' } as const;
+  const catalogTables = { sites: 'sites', 'benefit-types': 'benefit_types' } as const;
   for (const [path, table] of Object.entries(catalogTables)) {
     api.put(`/${path}/:id`, catalogs, handle(async (req, session) => {
       await store.saveCatalogItem(pool, table, bodyWithId(req), actor(req, session));

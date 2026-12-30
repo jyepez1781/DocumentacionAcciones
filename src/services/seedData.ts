@@ -17,7 +17,7 @@ export const SYSTEM_PERMISSIONS: PermissionItem[] = [
   { id: 'imprimir_oficial', name: 'Imprimir y exportar los formatos oficiales', category: 'Reportes' },
   { id: 'exportar_datos', name: 'Exportar búsquedas avanzadas a CSV/JSON', category: 'Reportes' },
   { id: 'consultar_auditoria', name: 'Consultar pista inmutable de auditoría', category: 'Auditoría' },
-  { id: 'administrar_catalogos', name: 'Administrar catálogos, procesos, áreas y folios', category: 'Administración' },
+  { id: 'administrar_catalogos', name: 'Administrar catálogos, áreas y folios', category: 'Administración' },
   { id: 'administrar_usuarios', name: 'Crear, editar e inactivar usuarios y roles', category: 'Administración' },
 ];
 
@@ -81,7 +81,7 @@ export const INITIAL_ROLES: SystemRole[] = [
   {
     id: 'quality_config',
     name: 'Gestión Calidad y Configuración',
-    description: 'Configura catálogos institucionales, procesos, áreas, sedes, reglas de foliación y revisión documental.',
+    description: 'Configura catálogos institucionales, áreas, sedes, reglas de foliación y revisión documental.',
     permissions: ['ver_acciones', 'administrar_catalogos', 'imprimir_oficial', 'exportar_datos'],
     isActive: true,
     order: 8,
@@ -177,15 +177,6 @@ export const INITIAL_USERS: User[] = [
     country: 'ECU',
     isActive: true,
   },
-];
-
-export const INITIAL_PROCESSES: CatalogItem[] = [
-  { id: 'proc-1', code: 'CAL-PROV', name: 'CALIFICACIÓN DE PROVEEDORES', description: 'Evaluación y control documental de proveedores', isActive: true, order: 1 },
-  { id: 'proc-2', code: 'LOG-DIST', name: 'LOGÍSTICA Y DISTRIBUCIÓN', description: 'Gestión de despachos, transporte y guías', isActive: true, order: 2 },
-  { id: 'proc-3', code: 'SST-IND', name: 'SEGURIDAD Y SALUD EN EL TRABAJO', description: 'Prevención de riesgos e inducción laboral', isActive: true, order: 3 },
-  { id: 'proc-4', code: 'COM-ABAS', name: 'COMPRAS Y ABASTECIMIENTO', description: 'Adquisición de insumos y homologación', isActive: true, order: 4 },
-  { id: 'proc-5', code: 'SIST-TI', name: 'TECNOLOGÍAS DE LA INFORMACIÓN', description: 'Infraestructura, desarrollo y ciberseguridad', isActive: true, order: 5 },
-  { id: 'proc-6', code: 'TAL-HUM', name: 'TALENTO HUMANO', description: 'Reclutamiento y formación del personal', isActive: true, order: 6 },
 ];
 
 export const INITIAL_AREAS: CatalogItem[] = [

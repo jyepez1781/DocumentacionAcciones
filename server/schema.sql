@@ -72,14 +72,15 @@ CREATE TABLE IF NOT EXISTS auth_attempts (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------- Catálogos ----------
-CREATE TABLE IF NOT EXISTS processes (
+-- Procesos que cada persona crea para sus propias acciones; no hay una lista común. Las acciones guardan
+-- una copia del nombre. Reemplaza a la tabla `processes` de versiones anteriores, que ya no se usa.
+CREATE TABLE IF NOT EXISTS user_processes (
   seq BIGINT NOT NULL AUTO_INCREMENT UNIQUE,
   id VARCHAR(100) NOT NULL PRIMARY KEY,
-  code VARCHAR(50) NOT NULL,
+  user_id VARCHAR(100) NOT NULL,
   name VARCHAR(255) NOT NULL,
-  description TEXT NULL,
-  is_active BOOLEAN NOT NULL DEFAULT TRUE,
-  sort_order INT NULL
+  UNIQUE KEY uq_user_processes_name (user_id, name),
+  CONSTRAINT fk_user_processes_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS areas (

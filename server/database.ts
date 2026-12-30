@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import mysql, { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { getDbConfig } from './config';
 import { StoreError } from './errors';
@@ -100,6 +101,24 @@ async function useOfficialFormats(conn: mysql.Connection): Promise<void> {
   }
 }
 
+/** Da a cada persona los procesos que ya usó en las acciones que creó. */
+export async function fillUserProcesses(conn: mysql.Connection): Promise<void> {
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT u.id AS user_id, a.process, a.s1_related_processes AS related
+     FROM actions a JOIN users u ON u.id = a.created_by_user_id
+       OR (a.created_by_user_id IS NULL AND u.name = a.s1_proponent_name) -- acciones antiguas sin autor
+     ORDER BY a.seq`);
+  for (const { user_id, process, related } of rows) {
+    const others: unknown[] = (typeof related === 'string' ? JSON.parse(related) : related) ?? [];
+    for (const name of [process, ...others]) {
+      if (typeof name !== 'string' || !name.trim()) continue;
+      await conn.query(
+        `INSERT INTO user_processes (id, user_id, name) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE name = user_processes.name`, [`process-${randomUUID()}`, user_id, name.trim()]);
+    }
+  }
+}
+
 /** Crea la base (si el usuario tiene permiso) y las tablas que falten. */
 export async function migrate(): Promise<void> {
   const { database, ...server } = getDbConfig();
@@ -112,6 +131,7 @@ export async function migrate(): Promise<void> {
       if (!['ER_DBACCESS_DENIED_ERROR', 'ER_ACCESS_DENIED_ERROR'].includes(err?.code)) throw err;
     }
     await conn.query('USE ??', [database]);
+    const [ownProcesses] = await conn.query<RowDataPacket[]>("SHOW TABLES LIKE 'user_processes'");
     const schema = fs
       .readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')
       .replace(/^\s*--.*$/gm, '');
@@ -124,6 +144,7 @@ export async function migrate(): Promise<void> {
     const [closed] = await conn.query<RowDataPacket[]>("SHOW COLUMNS FROM action_evaluations LIKE 'non_conformity_closed'");
     if (closed.length === 0) await conn.query('ALTER TABLE action_evaluations ADD COLUMN non_conformity_closed BOOLEAN NULL');
     await useOfficialFormats(conn);
+    if (ownProcesses.length === 0) await fillUserProcesses(conn);
   } finally {
     await conn.end();
   }
