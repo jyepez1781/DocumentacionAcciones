@@ -8,7 +8,9 @@ import './config'; // carga .env antes de elegir la base de pruebas
 // Las pruebas borran su base: siempre usan una aparte, terminada en _test.
 process.env.DB_NAME = `${process.env.DB_NAME || 'sgad'}_test`;
 
-import { createPool, migrate } from './database';
+import type { ImprovementAction } from '../src/types';
+import { insertAction } from './actionStore';
+import { createPool, migrate, transaction } from './database';
 import { createApp } from './app';
 import { datasetFromBrowserExport, initialDataset } from './dataset';
 import * as store from './store';
@@ -18,13 +20,24 @@ let pool: Pool;
 let server: Server;
 let url: string;
 
-const call = async (method: string, path: string, body?: unknown) => {
+const PASSWORD = 'clave-de-prueba';
+const PIN = '4826';
+const cookies: Record<string, string> = {};
+
+/** Solicitud con la sesión de `who`; null para enviarla sin sesión. */
+const callAs = async (who: string | null, method: string, path: string, body?: unknown, headers = {}) => {
   const res = await fetch(`${url}/api${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(who && { Cookie: cookies[who] }), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { status: res.status, body: (await res.json()) as any };
+  return { status: res.status, body: (await res.json()) as any, cookie: res.headers.get('set-cookie') };
+};
+const call = (method: string, path: string, body?: unknown) => callAs('admin', method, path, body);
+const login = async (who: string, email: string, password: string) => {
+  const res = await callAs(null, 'POST', '/auth/login', { email, password });
+  if (res.cookie) cookies[who] = res.cookie.split(';')[0];
+  return res;
 };
 const state = async () => plain((await store.loadState(pool))!);
 
@@ -35,6 +48,13 @@ before(async () => {
   server = createApp(pool, { allowDemoReset: false }).listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const issued = await store.issuePasswords(pool, null);
+  await Promise.all(issued.map(async ({ email, password }) => {
+    const who = initialDataset().users.find((u) => u.email === email)!.id.replace('user-', '');
+    await login(who, email, password);
+    const res = await callAs(who, 'PUT', '/auth/credentials', { currentPassword: password, newPassword: PASSWORD, newPin: PIN });
+    assert.equal(res.status, 200);
+  }));
 });
 
 after(async () => {
@@ -58,53 +78,79 @@ test('los datos iniciales se recuperan idénticos', async () => {
   assert.deepEqual(actual, expected);
 });
 
+/** Copia de una acción inicial en otro estado, guardada directamente. */
+const seedAction = async (id: string, changes: (a: ImprovementAction) => void) => {
+  const action = plain(initialDataset().actions.find((a) => a.folio === 'ECU-SI-AM-26-005')!);
+  Object.assign(action, { id, folio: id.toUpperCase() });
+  changes(action);
+  await transaction(pool, (conn) => insertAction(conn, action));
+  return action.id;
+};
+const read = async (id: string) => {
+  const { actions, versions } = await state();
+  return { action: actions.find((a) => a.id === id)!, version: versions[id] };
+};
+/** Lee la acción, le aplica un cambio y la envía como `who`. */
+const edit = async (who: string, id: string, change: (a: ImprovementAction) => void) => {
+  const { action, version } = await read(id);
+  change(action);
+  return callAs(who, 'PUT', `/actions/${id}`, { action, baseVersion: version, summary: 'prueba' });
+};
+const sign = async (who: string, id: string, stage: string, extra = {}) =>
+  callAs(who, 'POST', `/actions/${id}/signatures`, { stage, pin: PIN, baseVersion: (await read(id)).version, ...extra });
+
 test('una edición guarda todas las secciones y queda auditada', async () => {
   const before = await state();
-  const action = before.actions[0];
-  action.section1.description = 'Descripción con tildes, ñ y emoji ✅';
+  const id = before.actions.find((a) => a.status === 'en_implementacion')!.id;
+  const { action, version } = await read(id);
   action.section5.activities[0].comments.push({
-    id: 'c-x', author: 'Ana', text: 'Nuevo', createdAt: '2026-08-01T10:00:00.123Z',
+    id: 'c-x', author: 'Otra persona', text: 'Con tildes, ñ y emoji ✅', createdAt: '2020-01-01T10:00:00.123Z',
   });
   action.changeRequests.push({
     id: 'cr-1', actionId: action.id, affectedSection: '1.0', previousValue: 'a', proposedValue: 'b',
-    justification: 'c', requesterId: 'user-ana', requesterName: 'Ana', requestedAt: '2026-08-01T10:00:00.000Z',
+    justification: 'c', requesterId: 'user-ana', requesterName: 'Ana', requestedAt: '2020-01-01T10:00:00.000Z',
     status: 'pendiente',
   });
   const res = await call('PUT', `/actions/${action.id}`, {
-    action, baseVersion: before.versions[action.id], userId: 'user-ana', summary: 'Edición de prueba',
+    action, baseVersion: version, summary: 'Edición de prueba',
   });
   assert.equal(res.status, 200);
-  const current = await state();
-  assert.deepEqual(current.actions[0], action);
-  assert.equal(current.versions[action.id], res.body.version);
-  assert.equal(current.auditLogs[0].details, 'Edición de prueba');
-  assert.equal(current.auditLogs[0].userRole, 'reviewer');
+  const saved = await read(id);
+  assert.deepEqual(saved.action, res.body.action);
+  assert.equal(saved.version, res.body.version);
+  // Los autores y las fechas los pone el servidor, no la solicitud.
+  const comment = saved.action.section5.activities[0].comments.at(-1)!;
+  assert.equal(comment.text, 'Con tildes, ñ y emoji ✅');
+  assert.equal(comment.author, 'ADMINISTRADOR DEL SISTEMA');
+  assert.ok(comment.createdAt > '2026');
+  assert.equal(saved.action.changeRequests.at(-1)!.requesterId, 'user-admin');
+  const { auditLogs } = await state();
+  assert.equal(auditLogs[0].details, 'Edición de prueba');
+  assert.equal(auditLogs[0].userId, 'user-admin');
 });
 
 test('dos ediciones simultáneas: la segunda se rechaza y no cambia nada', async () => {
-  const { actions, versions } = await state();
-  const action = actions[1];
+  const { action, version } = await read('action-ecu-si-am-26-005');
   const save = (title: string) => call('PUT', `/actions/${action.id}`, {
-    action: { ...action, title }, baseVersion: versions[action.id], userId: 'user-ana', summary: title,
+    action: { ...action, title }, baseVersion: version, summary: title,
   });
   const results = await Promise.all([save('A'), save('B')]);
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
   const winner = results[0].status === 200 ? 'A' : 'B';
-  assert.equal((await state()).actions[1].title, winner);
+  assert.equal((await read(action.id)).action.title, winner);
 });
 
 test('un dato inválido revierte toda la operación', async () => {
-  const { actions, versions, auditLogs } = await state();
-  const action = plain(actions[0]);
-  action.title = 'No debe quedar';
-  action.section5.activities[0].status = 'x'.repeat(200) as any;
-  const res = await call('PUT', `/actions/${action.id}`, {
-    action, baseVersion: versions[action.id], userId: 'user-ana', summary: 'x',
+  const { actions, auditLogs } = await state();
+  const id = actions.find((a) => a.status === 'en_implementacion')!.id;
+  const before = await read(id);
+  const res = await edit('admin', id, (a) => {
+    a.section5.activities[0].activity = 'No debe quedar';
+    a.section5.activities[0].status = 'x'.repeat(200) as any;
   });
   assert.equal(res.status, 400);
-  const current = await state();
-  assert.deepEqual(current.actions[0], actions[0]);
-  assert.equal(current.auditLogs.length, auditLogs.length);
+  assert.deepEqual(await read(id), before);
+  assert.equal((await state()).auditLogs.length, auditLogs.length);
 });
 
 test('los folios reservados a la vez no se repiten', async () => {
@@ -118,15 +164,13 @@ test('los folios reservados a la vez no se repiten', async () => {
   assert.equal(mejora.body.folio, 'ECU-SI-AM-26-006');
 });
 
-test('solo se eliminan borradores', async () => {
-  const { actions } = await state();
-  const closed = await call('DELETE', `/actions/${actions[0].id}`, { userId: 'user-ruth' });
-  assert.equal(closed.status, 409);
-  const draft = { ...actions[0], id: 'action-borrador', folio: 'BORRADOR-1', status: 'borrador' as const };
-  const created = await call('PUT', `/actions/${draft.id}`, { action: draft, baseVersion: null, userId: 'user-ruth', summary: 'x' });
-  assert.equal(created.status, 200);
-  assert.equal((await call('DELETE', `/actions/${draft.id}`, { userId: 'user-ruth' })).status, 200);
-  assert.equal((await state()).actions.length, actions.length);
+test('solo se eliminan borradores propios', async () => {
+  const closed = (await state()).actions.find((a) => a.status === 'cerrada')!;
+  assert.equal((await callAs('ruth', 'DELETE', `/actions/${closed.id}`)).status, 409);
+  const id = await seedAction('borrador-1', (a) => { a.createdByUserId = 'user-maria'; });
+  assert.equal((await callAs('carlos', 'DELETE', `/actions/${id}`)).status, 403);
+  assert.equal((await callAs('maria', 'DELETE', `/actions/${id}`)).status, 200);
+  assert.equal((await read(id)).action, undefined);
 });
 
 test('las áreas exigen abreviatura única y conservan su secuencial al renombrarse', async () => {
@@ -138,12 +182,225 @@ test('las áreas exigen abreviatura única y conservan su secuencial al renombra
   assert.equal(folioConfig.areaSequences.TH, undefined);
 });
 
+test('sin sesión no se entrega ni se cambia nada', async () => {
+  for (const [method, path] of [['GET', '/state'], ['PUT', '/users/user-ana'], ['POST', '/folios'], ['POST', '/demo-reset']]) {
+    assert.equal((await callAs(null, method, path, method === 'GET' ? undefined : {})).status, 401);
+  }
+  assert.equal((await callAs(null, 'GET', '/state', undefined, { Cookie: 'sgad_session=inventada' })).status, 401);
+});
+
+test('el ingreso no revela si el correo existe y limita los intentos', async () => {
+  const wrong = await login('x', 'ana.gomez@carso.com', 'equivocada');
+  const unknown = await login('x', 'nadie@carso.com', 'equivocada');
+  assert.equal(wrong.status, 401);
+  assert.deepEqual(wrong.body, unknown.body);
+  const attempts = await Promise.all(Array.from({ length: 12 }, () => login('x', 'otro@carso.com', 'equivocada')));
+  assert.equal(attempts.filter((r) => r.status === 401).length, 8);
+  assert.equal(attempts.filter((r) => r.status === 429).length, 4);
+});
+
+test('la cookie está protegida y otro sitio no puede usar la sesión', async () => {
+  const res = await login('ana', 'Ana.Gomez@carso.com', PASSWORD);
+  assert.equal(res.status, 200);
+  assert.match(res.cookie!, /HttpOnly/);
+  assert.match(res.cookie!, /SameSite=Strict/);
+  const crossSite = await callAs('admin', 'POST', '/folios', {}, { 'Sec-Fetch-Site': 'cross-site' });
+  assert.equal(crossSite.status, 403);
+});
+
+test('contraseña temporal: obliga a cambiarla, cierra las sesiones y no la ve otro rol', async () => {
+  assert.equal((await callAs('ruth', 'POST', '/users/user-luisa/password-reset', {})).status, 403);
+  const reset = await call('POST', '/users/user-luisa/password-reset', {});
+  assert.equal((await callAs('luisa', 'GET', '/state')).status, 401);
+  const { temporaryPassword } = reset.body;
+  assert.equal((await login('luisa', 'luisa.paredes@carso.com', temporaryPassword)).body.setupRequired, true);
+  assert.equal((await callAs('luisa', 'GET', '/state')).status, 403);
+  const change = (body: object) => callAs('luisa', 'PUT', '/auth/credentials', { currentPassword: temporaryPassword, ...body });
+  assert.equal((await change({ newPassword: 'corta' })).status, 400);
+  assert.equal((await change({ newPassword: temporaryPassword })).status, 400);
+  assert.equal((await change({ newPassword: PASSWORD, newPin: '1234' })).status, 400);
+  assert.equal((await change({ currentPassword: 'otra', newPassword: PASSWORD })).status, 403);
+  assert.equal((await change({ newPassword: PASSWORD })).status, 200);
+  assert.equal((await callAs('luisa', 'GET', '/state')).status, 200);
+});
+
+test('cada usuario recibe solo lo que puede ver, sin contraseñas ni PIN', async () => {
+  const full = await state();
+  const luisa = (await callAs('luisa', 'GET', '/state')).body;
+  assert.ok(luisa.actions.length < full.actions.length);
+  assert.ok(luisa.actions.every((a: ImprovementAction) => a.area === 'CO' || a.sharedWith!.some((o) => o.userId === 'user-luisa')));
+  assert.deepEqual(Object.keys(luisa.versions).sort(), luisa.actions.map((a: ImprovementAction) => a.id).sort());
+  assert.deepEqual(luisa.auditLogs, []);
+  assert.ok(luisa.notifications.every((n: any) => ['user-luisa', 'all'].includes(n.userId)));
+  const auditor = (await callAs('roberto', 'GET', '/state')).body;
+  assert.equal(auditor.actions.length, full.actions.length);
+  assert.ok(auditor.auditLogs.length > 0);
+  assert.doesNotMatch(JSON.stringify(auditor), /scrypt|"pin/);
+});
+
+test('catálogos, usuarios y roles exigen su permiso', async () => {
+  const { processes, users, roles } = await state();
+  const status = async (who: string, path: string, body: unknown) => (await callAs(who, 'PUT', path, body)).status;
+  assert.equal(await status('carlos', `/processes/${processes[0].id}`, processes[0]), 403);
+  assert.equal(await status('ruth', `/processes/${processes[0].id}`, processes[0]), 200);
+  // Nadie puede darse un rol a sí mismo.
+  const ruth = users.find((u) => u.id === 'user-ruth')!;
+  assert.equal(await status('ruth', '/users/user-ruth', { ...ruth, roles: ['admin'] }), 403);
+  assert.equal(await status('ruth', `/roles/${roles[1].id}`, roles[1]), 403);
+  assert.equal((await callAs('jorge', 'POST', '/folios', { country: 'ECU', area: 'SI', actionTypeId: 'mejora' })).status, 403);
+  // Siempre debe quedar un administrador y los correos no se repiten.
+  const admin = users.find((u) => u.id === 'user-admin')!;
+  assert.equal(await status('admin', '/users/user-admin', { ...admin, isActive: false }), 409);
+  assert.equal(await status('admin', '/users/user-ruth', { ...ruth, email: 'ANA.gomez@carso.com' }), 409);
+});
+
+test('flujo completo: cada paso solo lo hace quien corresponde', async () => {
+  // Luisa crea y envía; el servidor pone la autoría.
+  const { folio } = (await callAs('luisa', 'POST', '/folios', { country: 'ECU', area: 'CO', actionTypeId: 'mejora' })).body;
+  const base = plain(initialDataset().actions.find((a) => a.folio === 'ECU-SI-AM-26-005')!);
+  const draft = {
+    ...base, id: `action-${folio}`, folio, area: 'CO', country: 'ECU', actionType: 'mejora', status: 'borrador',
+    createdByUserId: 'user-jorge', signatureRequests: [], sharedWith: [], recordVersion: '9.0',
+  };
+  const create = (who: string, action: object) =>
+    callAs(who, 'PUT', `/actions/${(action as any).id}`, { action, baseVersion: null, summary: 'nueva' });
+  assert.equal((await create('jorge', draft)).status, 403);
+  assert.equal((await create('luisa', { ...draft, folio: 'ECU-CO-AM-26-999' })).status, 400);
+  const created = await create('luisa', draft);
+  assert.equal(created.status, 200);
+  assert.equal(created.body.action.createdByUserId, 'user-luisa');
+  assert.equal(created.body.action.recordVersion, '1.0');
+  const { id } = draft;
+
+  // Enviar exige la firma de la propuesta, y la firma exige el PIN.
+  const toReview = (a: ImprovementAction) => {
+    a.status = 'enviado_revision';
+    a.signatureRequests!.push({ id: 'req-ana', stage: 'revision', userId: 'user-ana' } as any);
+  };
+  assert.equal((await edit('luisa', id, toReview)).status, 403);
+  assert.equal((await sign('luisa', id, 'propuesta', { pin: '9999' })).status, 403);
+  assert.equal((await sign('luisa', id, 'propuesta')).status, 200);
+  // Una firma no se puede enviar como si fuera un cambio cualquiera.
+  assert.equal((await edit('luisa', id, (a) => {
+    a.section4.signature = { ...a.section1.signature!, stage: 'autorizacion', userId: 'user-jorge' };
+  })).status, 403);
+  assert.equal((await edit('luisa', id, toReview)).status, 200);
+
+  // Revisión.
+  const approve = (a: ImprovementAction) => { a.status = 'pendiente_autorizacion'; };
+  assert.equal((await edit('luisa', id, approve)).status, 403);
+  assert.equal((await edit('ana', id, approve)).status, 200);
+
+  // Autorización: ni la proponente ni alguien sin el rol, aunque se le pida.
+  const yes = { decision: 'SI', justification: 'Conviene' };
+  assert.equal((await sign('luisa', id, 'autorizacion', yes)).status, 403);
+  assert.equal((await edit('luisa', id, (a) => {
+    a.signatureRequests!.push({ id: 'req-x', stage: 'autorizacion', userId: 'user-carlos' } as any);
+  })).status, 400);
+  assert.equal((await edit('luisa', id, (a) => { a.section4.decision = 'SI'; })).status, 403);
+  assert.equal((await edit('luisa', id, (a) => { a.status = 'en_implementacion'; })).status, 403);
+  assert.equal((await sign('jorge', id, 'autorizacion', { decision: 'SI' })).status, 400);
+  const authorized = (await sign('jorge', id, 'autorizacion', yes)).body.action as ImprovementAction;
+  assert.equal(authorized.status, 'en_implementacion');
+  assert.equal(authorized.section4.signature!.userId, 'user-jorge');
+  assert.match(authorized.section4.signature!.contentHash, /^[0-9a-f]{64}$/);
+
+  // Autorizada, las secciones 1.0 a 4.0 quedan bloqueadas; cambiarlas exige una solicitud aprobada.
+  assert.equal((await edit('luisa', id, (a) => { a.section1.description = 'Otra'; })).status, 403);
+  assert.equal((await edit('luisa', id, (a) => {
+    a.changeRequests.push({
+      id: 'cr-9', affectedSection: '1.0 Descripción', previousValue: 'x', proposedValue: 'Texto nuevo', justification: 'y',
+      status: 'aprobada',
+    } as any);
+  })).status, 200);
+  assert.equal((await read(id)).action.changeRequests[0].status, 'pendiente');
+  const resolve = (a: ImprovementAction) => { a.changeRequests[0].status = 'aprobada'; };
+  assert.equal((await edit('luisa', id, resolve)).status, 403);
+  assert.equal((await edit('jorge', id, resolve)).status, 200);
+  const changed = (await read(id)).action;
+  assert.equal(changed.section1.description, 'Texto nuevo');
+  assert.equal(changed.recordVersion, '2.0');
+
+  // Implementación: solo con el permiso, y el cierre exige el 100%.
+  const finish = (a: ImprovementAction) => { a.section5.activities.forEach((t) => { t.progressPercentage = 100; }); };
+  assert.equal((await edit('luisa', id, finish)).status, 403);
+  assert.equal((await sign('admin', id, 'implementacion_cierre')).status, 403);
+  assert.equal((await edit('admin', id, finish)).status, 200);
+  assert.equal((await read(id)).action.section5.generalProgress, 100);
+  assert.equal((await sign('admin', id, 'implementacion_cierre')).status, 200);
+  assert.equal((await edit('admin', id, (a) => { a.section5.activities = []; })).status, 403);
+
+  // Evaluación.
+  assert.equal((await sign('admin', id, 'evaluacion_efectividad')).status, 403);
+  assert.equal((await edit('admin', id, (a) => {
+    a.status = 'en_evaluacion';
+    a.section6 = { ...initialDataset().actions[0].section6!, verifierSignature: undefined, result: 'No efectiva' };
+  })).status, 200);
+  assert.equal((await sign('admin', id, 'evaluacion_efectividad')).body.action.status, 'no_efectiva');
+  assert.equal((await read(id)).action.historyLogs.filter((h) => h.action.startsWith('Firma')).length, 4);
+});
+
+test('editar una propuesta firmada obliga a firmarla de nuevo', async () => {
+  const id = await seedAction('borrador-2', () => {});
+  assert.equal((await sign('carlos', id, 'propuesta')).status, 200);
+  assert.equal((await edit('maria', id, (a) => { a.section2.description = 'Cambio'; })).status, 200);
+  assert.equal((await read(id)).action.section1.signature, undefined);
+});
+
+test('un observador no puede cambiar nada y se le puede retirar el acceso', async () => {
+  const id = await seedAction('borrador-3', (a) => { a.sharedWith = []; });
+  const share = (a: ImprovementAction) => { a.sharedWith!.push({ userId: 'user-luisa', userName: 'Falso' } as any); };
+  assert.equal((await edit('luisa', id, share)).status, 403);
+  assert.equal((await edit('carlos', id, share)).status, 200);
+  assert.equal((await read(id)).action.sharedWith![0].userName, 'LUISA FERNANDA PAREDES MORÁN');
+  assert.equal((await edit('luisa', id, (a) => { a.title = 'x'; })).status, 403);
+  assert.equal((await edit('carlos', id, (a) => { a.sharedWith = []; })).status, 200);
+  const visible = (await callAs('luisa', 'GET', '/state')).body.actions;
+  assert.ok(!visible.some((a: ImprovementAction) => a.id === id));
+});
+
+test('repetir un cambio ya guardado no crea otra versión', async () => {
+  const id = await seedAction('borrador-4', () => {});
+  const before = await read(id);
+  const res = await edit('carlos', id, () => {});
+  assert.equal(res.status, 200);
+  assert.equal(res.body.audit, null);
+  assert.deepEqual(await read(id), before);
+});
+
+test('los PIN incorrectos se bloquean', async () => {
+  const id = await seedAction('borrador-5', () => {});
+  const statuses = [];
+  for (let i = 0; i < 6; i++) statuses.push((await sign('maria', id, 'propuesta', { pin: '0001' })).status);
+  assert.deepEqual(statuses, [403, 403, 403, 403, 403, 429]);
+  assert.equal((await sign('maria', id, 'propuesta')).status, 429);
+});
+
+test('un usuario inactivado pierde el acceso de inmediato', async () => {
+  const ana = (await state()).users.find((u) => u.id === 'user-ana')!;
+  assert.equal((await call('PUT', '/users/user-ana', { ...ana, isActive: false })).status, 200);
+  assert.equal((await callAs('ana', 'GET', '/state')).status, 401);
+  assert.equal((await login('ana', ana.email, PASSWORD)).status, 401);
+  assert.equal((await call('PUT', '/users/user-ana', ana)).status, 200);
+});
+
+test('salir invalida la sesión', async () => {
+  assert.equal((await callAs('ana', 'POST', '/auth/logout', {})).status, 401); // ya la cerró la inactivación
+  await login('ana', 'ana.gomez@carso.com', PASSWORD);
+  assert.equal((await callAs('ana', 'POST', '/auth/logout', {})).status, 200);
+  assert.equal((await callAs('ana', 'GET', '/state')).status, 401);
+});
+
 test('usuarios, roles, notificaciones y configuración se guardan', async () => {
   const { users, roles, notifications, documentInfo, folioConfig, processes } = await state();
-  const user = { ...users[1], id: 'user-nuevo', roles: ['verifier', 'creator'] as any };
+  const user = { ...users[1], id: 'user-nuevo', email: 'nuevo@carso.com', roles: ['verifier', 'creator'] as any };
   assert.equal((await call('PUT', '/users/user-nuevo', user)).status, 200);
   assert.equal((await call('PUT', `/roles/${roles[1].id}`, { ...roles[1], permissions: ['ver_acciones'] })).status, 200);
-  await call('POST', `/notifications/${notifications[0].id}/read`, {});
+  // Solo el destinatario puede marcarla como leída.
+  const readPath = `/notifications/${notifications[0].id}/read`;
+  await callAs(notifications[0].userId === 'user-jorge' ? 'ruth' : 'jorge', 'POST', readPath, {});
+  assert.equal((await state()).notifications[0].isRead, false);
+  await callAs(notifications[0].userId.replace('user-', ''), 'POST', readPath, {});
   await call('PUT', '/document-info', { ...documentInfo, title: 'Título' });
   await call('PUT', '/folio-config', { ...folioConfig, year: '27' });
   await call('PUT', `/processes/${processes[0].id}`, { ...processes[0], isActive: false });
@@ -167,4 +424,11 @@ test('la importación del navegador carga los datos y no pisa una base con infor
   await store.loadDataset(pool, data, true);
   assert.deepEqual((await state()).actions.map((a) => a.folio), [actions[2].folio]);
   assert.throws(() => datasetFromBrowserExport({}), /no parece una exportación/);
+});
+
+test('migrar una base de la versión anterior elimina los PIN legibles', async () => {
+  await pool.query("ALTER TABLE users ADD COLUMN pin VARCHAR(100) NOT NULL DEFAULT '1234'");
+  await migrate();
+  const [columns] = await pool.query<any[]>("SHOW COLUMNS FROM users LIKE 'pin'");
+  assert.equal(columns.length, 0);
 });

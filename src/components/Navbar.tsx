@@ -4,7 +4,8 @@ import { db } from '../services/db';
 import {
   Bell,
   ChevronDown,
-  Check,
+  KeyRound,
+  LogOut,
   RotateCcw,
   Menu,
   Maximize2,
@@ -14,7 +15,8 @@ import {
 interface NavbarProps {
   sectionLabel: string;
   currentUser: User;
-  setCurrentUser: (user: User) => void;
+  onOpenAccount: () => void;
+  onLogout: () => void;
   onOpenNotifications: () => void;
   onOpenMobileSidebar: () => void;
   unreadCount: number;
@@ -31,24 +33,20 @@ const ROLE_LABELS: Record<RoleId, string> = {
   quality_config: 'Calidad / Config.',
 };
 
+const menuItemClass =
+  'w-full text-left px-3.5 py-2 text-xs text-slate-700 hover:text-[#1B3B82] hover:bg-slate-50 flex items-center gap-2 transition-colors cursor-pointer';
+
 export const Navbar: React.FC<NavbarProps> = ({
   sectionLabel,
   currentUser,
-  setCurrentUser,
+  onOpenAccount,
+  onLogout,
   onOpenNotifications,
   onOpenMobileSidebar,
   unreadCount,
 }) => {
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const allUsers = db.getUsers();
-
-  const handleSwitchUser = (user: User) => {
-    setCurrentUser(user);
-    db.setCurrentUser(user);
-    setIsUserMenuOpen(false);
-  };
-
   const handleResetData = async () => {
     if (
       window.confirm(
@@ -93,7 +91,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         </span>
       </div>
 
-      {/* Right: Utility Icons + User Profile Switcher */}
+      {/* Right: Utility Icons + User Profile */}
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         {/* Fullscreen toggle */}
         <button
@@ -124,7 +122,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         <div className="h-7 w-px bg-slate-200 mx-0.5 hidden sm:block" />
 
-        {/* User profile & RBAC switcher */}
+        {/* User profile */}
         <div className="relative">
           <button
             type="button"
@@ -155,71 +153,37 @@ export const Navbar: React.FC<NavbarProps> = ({
                 className="fixed inset-0 z-40"
                 onClick={() => setIsUserMenuOpen(false)}
               />
-              <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-xl border border-slate-200 py-2 z-50 animate-in fade-in zoom-in-95 duration-100">
-                <div className="px-3.5 py-2 border-b border-slate-100">
-                  <div className="text-[11px] font-bold text-[#1B3B82] uppercase tracking-wider">
-                    Simulación de Roles (RBAC)
+              <div className="absolute right-0 mt-2 w-72 bg-white rounded-xl shadow-xl border border-slate-200 py-2 z-50 animate-in fade-in zoom-in-95 duration-100">
+                <div className="px-3.5 py-2 border-b border-slate-100 space-y-0.5">
+                  <div className="text-xs font-bold text-slate-900">{currentUser.name}</div>
+                  <div className="text-[11px] text-slate-500 truncate">{currentUser.email}</div>
+                  <div className="text-[11px] text-[#1B3B82]">
+                    Roles: {currentUser.roles.map((r) => ROLE_LABELS[r] || r).join(', ')}
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Seleccione un usuario para probar sus permisos y bandejas de trabajo:
-                  </p>
                 </div>
 
-                <div className="py-1 max-h-72 overflow-y-auto">
-                  {allUsers.map((u) => {
-                    const isSelected = u.id === currentUser.id;
-                    return (
-                      <button
-                        key={u.id}
-                        type="button"
-                        onClick={() => handleSwitchUser(u)}
-                        className={`w-full text-left px-3.5 py-2 flex items-start gap-2.5 hover:bg-slate-50 transition-colors cursor-pointer ${
-                          isSelected ? 'bg-[#EEF3FB]/70' : ''
-                        }`}
-                      >
-                        <div
-                          className={`w-7 h-7 rounded-full ${
-                            u.isActive ? 'bg-[#1B3B82]' : 'bg-slate-400'
-                          } text-white font-bold text-xs flex items-center justify-center shrink-0 uppercase mt-0.5`}
-                        >
-                          {u.name.charAt(0)}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="text-xs font-bold text-slate-900 flex items-center justify-between">
-                            <span className="truncate flex items-center gap-1.5">
-                              <span>{u.name}</span>
-                              {!u.isActive && (
-                                <span className="text-[9px] bg-rose-100 text-rose-700 px-1 py-0.2 rounded font-normal">
-                                  Inactivo
-                                </span>
-                              )}
-                            </span>
-                            {isSelected && (
-                              <Check className="w-3.5 h-3.5 text-[#F25C05] shrink-0" />
-                            )}
-                          </div>
-                          <div className="text-[11px] text-[#1B3B82] font-medium truncate">
-                            {u.jobTitle}
-                          </div>
-                          <div className="text-[10px] text-slate-400 truncate">
-                            Roles: {u.roles.map((r) => ROLE_LABELS[r] || r).join(', ')}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="p-2 border-t border-slate-100 flex items-center justify-between">
+                <div className="py-1">
                   <button
                     type="button"
-                    onClick={handleResetData}
-                    className="text-[11px] text-slate-600 hover:text-[#F25C05] flex items-center gap-1.5 px-2 py-1 rounded hover:bg-slate-100 transition-colors cursor-pointer"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      onOpenAccount();
+                    }}
+                    className={menuItemClass}
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Restablecer Datos Demo</span>
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Cambiar contraseña o PIN</span>
                   </button>
-                  <span className="text-[10px] font-mono text-slate-400">PIN: 1234</span>
+                  {db.canAdminUsersAndRoles(currentUser) && (
+                    <button type="button" onClick={handleResetData} className={menuItemClass}>
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Restablecer Datos Demo</span>
+                    </button>
+                  )}
+                  <button type="button" onClick={onLogout} className={menuItemClass}>
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Cerrar sesión</span>
+                  </button>
                 </div>
               </div>
             </>

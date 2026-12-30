@@ -44,7 +44,8 @@ export const RequestSignatureModal: React.FC<RequestSignatureModalProps> = ({
 
   if (!isOpen) return null;
 
-  const allUsers = db.getUsers().filter((u) => u.isActive);
+  // Solo quienes tienen un rol que permite firmar la etapa elegida.
+  const allUsers = db.getUsers().filter((u) => db.canBeAskedToSign(u, stage));
   const existingReqs = action.signatureRequests || [];
 
   const filteredUsers = allUsers.filter((u) => {
@@ -103,7 +104,10 @@ export const RequestSignatureModal: React.FC<RequestSignatureModalProps> = ({
             </label>
             <select
               value={stage}
-              onChange={(e) => setStage(e.target.value as ElectronicSignature['stage'])}
+              onChange={(e) => {
+                setStage(e.target.value as ElectronicSignature['stage']);
+                setSelectedUserIds([]);
+              }}
               className="w-full text-xs px-3 py-2 border border-slate-300 rounded-lg bg-white font-semibold"
             >
               {STAGE_OPTIONS.map((opt) => (

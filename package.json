@@ -12,7 +12,8 @@
     "test": "tsx --test server/*.test.ts",
     "db:migrate": "tsx server/cli.ts migrate",
     "db:seed": "tsx server/cli.ts seed",
-    "db:import": "tsx server/cli.ts import"
+    "db:import": "tsx server/cli.ts import",
+    "db:password": "tsx server/cli.ts password"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -36,7 +37,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2"
   }

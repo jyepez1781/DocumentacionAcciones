@@ -30,7 +30,6 @@ CREATE TABLE IF NOT EXISTS users (
   department_code VARCHAR(20) NULL,
   country VARCHAR(20) NOT NULL,
   avatar_url TEXT NULL,
-  pin VARCHAR(100) NOT NULL,
   is_active BOOLEAN NOT NULL DEFAULT TRUE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -41,6 +40,26 @@ CREATE TABLE IF NOT EXISTS user_roles (
   PRIMARY KEY (user_id, role_id),
   CONSTRAINT fk_user_roles_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
   CONSTRAINT fk_user_roles_role FOREIGN KEY (role_id) REFERENCES roles (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Contraseña y PIN de firma, solo como hash. Un usuario sin fila aquí no puede entrar.
+CREATE TABLE IF NOT EXISTS user_credentials (
+  user_id VARCHAR(100) NOT NULL PRIMARY KEY,
+  password_hash VARCHAR(255) NOT NULL,
+  pin_hash VARCHAR(255) NULL,
+  must_change_password BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at DATETIME(3) NOT NULL,
+  CONSTRAINT fk_user_credentials_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- token_hash es el SHA-256 del valor de la cookie; el valor original no se guarda.
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash CHAR(64) NOT NULL PRIMARY KEY,
+  user_id VARCHAR(100) NOT NULL,
+  created_at DATETIME(3) NOT NULL,
+  expires_at DATETIME(3) NOT NULL,
+  KEY ix_sessions_expires (expires_at),
+  CONSTRAINT fk_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------- Catálogos ----------

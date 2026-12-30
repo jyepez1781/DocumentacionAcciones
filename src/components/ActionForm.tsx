@@ -236,6 +236,7 @@ export const ActionForm: React.FC<ActionFormProps> = ({
       ],
     };
 
+    if (sendToReview) newAction.signatureRequests = db.buildReviewRequests(newAction, currentUser);
     onSaveAction(newAction, sendToReview);
   };
 

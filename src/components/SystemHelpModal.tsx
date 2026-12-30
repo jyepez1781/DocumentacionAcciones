@@ -210,7 +210,7 @@ export const SystemHelpModal: React.FC<SystemHelpModalProps> = ({ isOpen, onClos
               <span>Estrategia de Firma Electrónica Interna</span>
             </h3>
             <p>
-              Cada firma incluye reautenticación por PIN (por defecto de prueba: <strong>1234</strong>), cálculo de hash SHA-256 sobre el contenido certificado, marca de tiempo y código QR que emula la validación institucional en FirmaEC con el texto:
+              Cada firma incluye reautenticación con el PIN personal de cada usuario, comprobado en el servidor, cálculo de hash SHA-256 sobre el contenido certificado, marca de tiempo y código QR que emula la validación institucional en FirmaEC con el texto:
             </p>
             <div className="p-3 bg-slate-900 text-white rounded-lg font-mono text-[11px] space-y-0.5">
               <div>Validez en FirmaEC / SGAD</div>

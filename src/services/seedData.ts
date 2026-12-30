@@ -98,7 +98,6 @@ export const INITIAL_USERS: User[] = [
     department: 'Gestión de Calidad',
     departmentCode: 'GC',
     country: 'ECU',
-    pin: '1234',
     isActive: true,
   },
   {
@@ -110,7 +109,6 @@ export const INITIAL_USERS: User[] = [
     department: 'Dirección General',
     departmentCode: 'DG',
     country: 'ECU',
-    pin: '1234',
     isActive: true,
   },
   {
@@ -122,7 +120,6 @@ export const INITIAL_USERS: User[] = [
     department: 'Sistemas de Información',
     departmentCode: 'SI',
     country: 'ECU',
-    pin: '1234',
     isActive: true,
   },
   {
@@ -134,7 +131,6 @@ export const INITIAL_USERS: User[] = [
     department: 'Sistemas de Información',
     departmentCode: 'SI',
     country: 'ECU',
-    pin: '1234',
     isActive: true,
   },
   {
@@ -146,7 +142,6 @@ export const INITIAL_USERS: User[] = [
     department: 'Gestión de Calidad',
     departmentCode: 'GC',
     country: 'ECU',
-    pin: '1234',
     isActive: true,
   },
   {
@@ -158,7 +153,6 @@ export const INITIAL_USERS: User[] = [
     department: 'Compras',
     departmentCode: 'CO',
     country: 'ECU',
-    pin: '1234',
     isActive: true,
   },
   {
@@ -170,7 +164,6 @@ export const INITIAL_USERS: User[] = [
     department: 'Auditoría Interna',
     departmentCode: 'AI',
     country: 'ECU',
-    pin: '1234',
     isActive: true,
   },
   {
@@ -182,7 +175,6 @@ export const INITIAL_USERS: User[] = [
     department: 'Sistemas de Información',
     departmentCode: 'SI',
     country: 'ECU',
-    pin: '1234',
     isActive: true,
   },
 ];

@@ -83,14 +83,14 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
   const relation = db.getActionRelationForUser(action, currentUser);
   const isObserverReadOnly = db.isReadOnlyObserver(action, currentUser);
   const canShare = db.canShareAction(action, currentUser);
-  const canManageActivities = db.hasPermission(currentUser, 'gestionar_actividades');
-  const canRequestChanges = db.hasPermission(currentUser, 'solicitar_cambios');
-  const canApproveChanges = db.hasPermission(currentUser, 'aprobar_cambios');
+  const canManageActivities = db.canManageActivities(action, currentUser);
+  const canRequestChanges = db.canRequestChanges(action, currentUser);
+  const canApproveChanges = db.canApproveChanges(action, currentUser);
   const canSendReview = db.hasPermission(currentUser, 'enviar_revision');
-  const canReviewQuality = db.hasPermission(currentUser, 'revisar_calidad');
-  const canAuthorize = db.hasPermission(currentUser, 'autorizar_directivo');
+  const canReviewQuality = db.canSignStage(action, 'revision', currentUser).allowed;
+  const canAuthorize = db.canSignStage(action, 'autorizacion', currentUser).allowed;
   const canVerifyEffectiveness = db.hasPermission(currentUser, 'verificar_efectividad');
-  const canCreateComplementary = db.hasPermission(currentUser, 'crear_complementaria');
+  const canCreateComplementary = db.canCreateComplementary(action, currentUser);
   const canPrintOfficial = db.canPrintOfficial(currentUser);
   const hasAnyMutatingPerm =
     db.hasPermission(currentUser, 'editar_borradores') ||
@@ -116,22 +116,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
       return;
     }
     const existingReqs = action.signatureRequests || [];
-    const activeReviewers = db.getUsers().filter((u) => u.isActive && u.roles.includes('reviewer'));
-    const newReviewerReqs = activeReviewers
-      .filter((u) => !existingReqs.some((r) => r.userId === u.id && r.stage === 'revision' && r.status === 'pendiente'))
-      .map((u) => ({
-        id: `sigreq-rev-${u.id}-${Date.now()}`,
-        stage: 'revision' as const,
-        userId: u.id,
-        userName: u.name,
-        userJobTitle: u.jobTitle,
-        userDepartment: db.getUserAreaInfo(u).name,
-        requestedByUserId: currentUser.id,
-        requestedByUserName: currentUser.name,
-        requestedAt: new Date().toISOString(),
-        status: 'pendiente' as const,
-        note: 'Revisión técnica solicitada automáticamente al enviar propuesta.',
-      }));
+    const newReviewerReqs = db.buildReviewRequests(action, currentUser);
 
     const updated: ImprovementAction = {
       ...action,
@@ -148,9 +133,9 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
       ],
     };
     onUpdateAction(updated, `Acción ${action.folio} enviada a revisión.`);
-    for (const rev of activeReviewers) {
+    for (const rev of newReviewerReqs) {
       db.addNotification({
-        userId: rev.id,
+        userId: rev.userId,
         title: `Revisión Solicitada · ${action.folio}`,
         message: `La acción ${action.folio} ha sido enviada a revisión de calidad.`,
         actionFolio: action.folio,
@@ -165,7 +150,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
         ? { ...r, status: 'firmado' as const, signedAt: new Date().toISOString() }
         : r
     );
-    const activeAuthorizers = db.getUsers().filter((u) => u.isActive && u.roles.includes('authorizer') && !u.roles.includes('admin'));
+    const activeAuthorizers = db.getUsers().filter((u) => db.canBeAskedToSign(u, 'autorizacion') && !db.hasActiveRole(u, 'admin'));
     const targetAuth = activeAuthorizers.find((u) => u.name.toUpperCase().includes(action.section4.authorizerName.toUpperCase().split(' ')[0])) || activeAuthorizers[0];
     const newAuthReqs =
       targetAuth && !existingReqs.some((r) => r.userId === targetAuth.id && r.stage === 'autorizacion' && r.status === 'pendiente')
@@ -267,105 +252,6 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
     setSignDecisionText(decision);
     setSignSummaryText(summary);
     setIsSignModalOpen(true);
-  };
-
-  // Execute signed stage
-  const handleSignatureConfirmed = (signature: ElectronicSignature) => {
-    // Mark matching signature requests as signed
-    const updatedSigRequests = (action.signatureRequests || []).map((sr) =>
-      sr.stage === signature.stage && (sr.userId === currentUser.id || sr.status === 'pendiente')
-        ? { ...sr, status: 'firmado' as const, signedAt: signature.signedAt }
-        : sr
-    );
-
-    let updated: ImprovementAction = {
-      ...action,
-      signatureRequests: updatedSigRequests,
-    };
-
-    if (signature.stage === 'propuesta') {
-      updated = {
-        ...updated,
-        section1: {
-          ...updated.section1,
-          signature,
-        },
-      };
-    } else if (signature.stage === 'autorizacion') {
-      const isApproved = updated.section4.decision === 'SI';
-      updated = {
-        ...updated,
-        status: isApproved ? 'en_implementacion' : 'rechazado',
-        section4: {
-          ...updated.section4,
-          signature,
-          authorizedAt: signature.signedAt,
-        },
-      };
-      if (isApproved && updated.section5.activities.length === 0) {
-        // Seed default template activities if none exist
-        updated.section5.activities = [
-          {
-            id: 'act-init-1',
-            consecutiveNumber: 1,
-            activity: 'Planificación detallada y asignación de recursos operativos',
-            description: 'Definición de cronograma fino y equipo ejecutor.',
-            responsible: 'Sistemas / Operaciones',
-            plannedStartDate: new Date().toISOString().slice(0, 10),
-            plannedEndDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
-            progressPercentage: 0,
-            status: 'pendiente',
-            priority: 'Alta',
-            attachments: [],
-            comments: [],
-            updatedBy: currentUser.name,
-            updatedAt: new Date().toISOString(),
-          },
-        ];
-      }
-    } else if (signature.stage === 'implementacion_cierre') {
-      updated = {
-        ...updated,
-        status: 'pendiente_evaluacion',
-        section5: {
-          ...updated.section5,
-          implementationSignature: signature,
-        },
-      };
-    } else if (signature.stage === 'evaluacion_efectividad') {
-      const result = updated.section6?.result || 'Efectiva';
-      let nextStatus: ActionStatus = 'cerrada';
-      if (result === 'Efectiva') nextStatus = 'efectiva';
-      else if (result === 'Parcialmente efectiva') nextStatus = 'parcialmente_efectiva';
-      else if (result === 'No efectiva') nextStatus = 'no_efectiva';
-
-      updated = {
-        ...updated,
-        status: nextStatus,
-        section6: {
-          ...updated.section6!,
-          verifierSignature: signature,
-          verifierName: signature.userName,
-          evaluationDate: new Date(signature.signedAt).toLocaleDateString('es-EC', {
-            day: 'numeric',
-            month: 'long',
-            year: 'numeric',
-          }),
-        },
-      };
-    }
-
-    updated.historyLogs = [
-      ...updated.historyLogs,
-      {
-        date: new Date().toISOString().slice(0, 16).replace('T', ' '),
-        userName: currentUser.name,
-        action: `Firma Electrónica: ${signature.decision}`,
-        details: `Firmado por ${signature.userName} (${signature.jobTitle}). Hash: ${signature.contentHash.slice(0, 16)}...`,
-      },
-    ];
-
-    onUpdateAction(updated, `Firma electrónica registrada en etapa ${signature.stage} para ${action.folio}`);
   };
 
   // Activity management
@@ -502,6 +388,8 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
         generalProgress: 0,
       },
       section6: undefined,
+      sharedWith: [],
+      signatureRequests: [],
       changeRequests: [],
       historyLogs: [
         {
@@ -513,7 +401,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
       ],
     };
 
-    db.saveAction(complementary, currentUser, `Acción complementaria ${nextFolio} creada`);
+    db.saveAction(complementary, `Acción complementaria ${nextFolio} creada`);
     alert(`Se ha creado con éxito la acción complementaria vinculada con folio: ${nextFolio}`);
   };
 
@@ -678,7 +566,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
         </div>
       )}
 
-      {action.status === 'enviado_revision' && !isReadOnlyMode && (canReviewQuality || relation.pendingSignatureStages.includes('revision')) && (
+      {action.status === 'enviado_revision' && !isReadOnlyMode && canReviewQuality && (
         <div className="p-4 bg-blue-50 border border-blue-200 rounded-xl flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 text-xs text-blue-900">
             <CheckCircle className="w-5 h-5 text-blue-600 shrink-0" />
@@ -703,7 +591,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
         </div>
       )}
 
-      {action.status === 'pendiente_autorizacion' && !isReadOnlyMode && (canAuthorize || relation.pendingSignatureStages.includes('autorizacion')) && (
+      {action.status === 'pendiente_autorizacion' && !isReadOnlyMode && canAuthorize && (
         <div className="p-4 bg-purple-50 border border-purple-200 rounded-xl flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 text-xs text-purple-900">
             <ShieldCheck className="w-5 h-5 text-purple-600 shrink-0" />
@@ -715,17 +603,6 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
             onClick={() => {
               const why = prompt('Ingrese la justificación de la autorización (¿Por qué?):', action.section4.whyJustification || 'Se autoriza la acción de mejora para fortalecer el control y trazabilidad documental.');
               if (why) {
-                const updated: ImprovementAction = {
-                  ...action,
-                  section4: {
-                    ...action.section4,
-                    decision: 'SI',
-                    whyJustification: why,
-                    authorizerName: currentUser.name,
-                    authorizerJobTitle: currentUser.jobTitle,
-                  },
-                };
-                onUpdateAction(updated, 'Autorización preliminar registrada.');
                 triggerSignature('autorizacion', 'Autorización de Acción de Mejora', 'Autorizado', why);
               }
             }}
@@ -1041,7 +918,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
                           signerName={action.section6.verifierName}
                           stageName="Evaluación de Efectividad"
                         />
-                      ) : !isReadOnlyMode && (canVerifyEffectiveness || relation.pendingSignatureStages.includes('evaluacion_efectividad')) ? (
+                      ) : !isReadOnlyMode && canVerifyEffectiveness ? (
                         <button
                           onClick={() => triggerSignature('evaluacion_efectividad', 'Evaluación de Efectividad', 'Efectividad Verificada', action.section6!.description)}
                           className="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -1075,7 +952,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
                   <p className="text-xs text-slate-500">
                     La evaluación de efectividad se completará tras la conclusión de las actividades de implementación.
                   </p>
-                  {!isReadOnlyMode && (action.status === 'pendiente_evaluacion' || action.status === 'en_implementacion') && canVerifyEffectiveness && (
+                  {!isReadOnlyMode && db.canRegisterEvaluation(action, currentUser) && (
                     <button
                       onClick={() => {
                         const desc = prompt('Ingrese el informe de evaluación de efectividad:', 'La efectividad se evaluó verificando el cumplimiento de los indicadores y reducción del seguimiento manual.');
@@ -1251,7 +1128,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
           </div>
 
           {/* Close implementation button if 100% and not yet closed */}
-          {!isReadOnlyMode && action.status === 'en_implementacion' && action.section5.generalProgress === 100 && (canManageActivities || relation.pendingSignatureStages.includes('implementacion_cierre')) && (
+          {!isReadOnlyMode && action.status === 'en_implementacion' && action.section5.generalProgress === 100 && canManageActivities && (
             <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
               <div className="text-xs text-emerald-900">
                 <strong>Todas las actividades han alcanzado el 100% de avance.</strong> El responsable técnico puede firmar la conclusión de la implementación.
@@ -1394,7 +1271,6 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
       <SignatureModal
         isOpen={isSignModalOpen}
         onClose={() => setIsSignModalOpen(false)}
-        onConfirm={handleSignatureConfirmed}
         currentUser={currentUser}
         action={action}
         stage={signStage}

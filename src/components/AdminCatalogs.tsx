@@ -11,6 +11,7 @@ import { db } from '../services/db';
 import { getActionTypeBadgeClasses } from '../services/actionTypeUtils';
 import { SYSTEM_PERMISSIONS } from '../services/seedData';
 import { generateUUID } from '../services/crypto';
+import { TemporaryPasswordModal } from './AuthScreens';
 import { 
   Settings, 
   Layers, 
@@ -173,7 +174,6 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
   const [userDept, setUserDept] = useState('');
   const [userDeptCode, setUserDeptCode] = useState('');
   const [userCountry, setUserCountry] = useState('ECU');
-  const [userPin, setUserPin] = useState('1234');
   const [userRoles, setUserRoles] = useState<RoleId[]>(['creator']);
   const [userIsActive, setUserIsActive] = useState(true);
   const [userSearch, setUserSearch] = useState('');
@@ -188,7 +188,6 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
       setUserDept(resolvedArea.name || u.department);
       setUserDeptCode(u.departmentCode || resolvedArea.code);
       setUserCountry(u.country || 'ECU');
-      setUserPin(u.pin || '1234');
       setUserRoles(u.roles);
       setUserIsActive(u.isActive);
     } else {
@@ -200,7 +199,6 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
       setUserDept(defaultArea?.name || 'Gestión de Calidad');
       setUserDeptCode(defaultArea?.code || 'GC');
       setUserCountry('ECU');
-      setUserPin('1234');
       setUserRoles(['creator']);
       setUserIsActive(true);
     }
@@ -238,7 +236,6 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
       department: userDept.trim() || 'General',
       departmentCode: userDeptCode.trim().toUpperCase() || undefined,
       country: userCountry.trim().toUpperCase(),
-      pin: userPin.trim() || '1234',
       roles: userRoles,
       isActive: userIsActive,
     };
@@ -246,6 +243,17 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
     db.saveUser(newUser);
     setIsUserModalOpen(false);
     showFeedback(userToEdit ? `Usuario "${newUser.name}" actualizado.` : `Usuario "${newUser.name}" creado con éxito.`);
+    if (!userToEdit) void handleResetPassword(newUser);
+  };
+
+  const [temporaryPassword, setTemporaryPassword] = useState<{ userName: string; password: string } | null>(null);
+
+  const handleResetPassword = async (u: User) => {
+    try {
+      setTemporaryPassword({ userName: u.name, password: await db.resetUserPassword(u.id) });
+    } catch (err: any) {
+      showFeedback(err?.message || 'No se pudo generar la contraseña temporal.', 'error');
+    }
   };
 
   const handleToggleUserActive = (u: User) => {
@@ -878,6 +886,16 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                         >
                           <Edit2 className="w-3.5 h-3.5 text-blue-600" />
                           <span>Editar</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (confirm(`¿Generar una contraseña temporal para ${u.name}? La actual dejará de funcionar y se cerrarán sus sesiones.`)) {
+                              void handleResetPassword(u);
+                            }
+                          }}
+                          className="block ml-auto whitespace-nowrap text-xs font-semibold text-slate-700 hover:underline"
+                        >
+                          Restablecer contraseña
                         </button>
                         <button
                           onClick={() => handleToggleUserActive(u)}
@@ -1617,17 +1635,11 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">PIN de Firma Electrónica:</label>
-                  <input
-                    type="password"
-                    maxLength={8}
-                    placeholder="1234"
-                    value={userPin}
-                    onChange={(e) => setUserPin(e.target.value)}
-                    className="w-full text-xs px-3 py-2 border border-slate-300 rounded-lg font-mono tracking-widest"
-                  />
-                </div>
+                <p className="text-[11px] text-slate-500 self-end pb-2">
+                  {userToEdit
+                    ? 'La contraseña y el PIN de firma los define cada persona.'
+                    : 'Al crear el usuario se mostrará una contraseña temporal para entregarle.'}
+                </p>
               </div>
 
               {/* Roles selection checkboxes */}
@@ -2117,6 +2129,9 @@ export const AdminCatalogs: React.FC<AdminCatalogsProps> = ({ currentUser }) => 
         </div>
       )}
 
+      {temporaryPassword && (
+        <TemporaryPasswordModal {...temporaryPassword} onClose={() => setTemporaryPassword(null)} />
+      )}
     </div>
   );
 };

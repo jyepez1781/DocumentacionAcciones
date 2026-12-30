@@ -1,10 +1,27 @@
 import express, { NextFunction, Request, Response } from 'express';
 import type { Pool } from 'mysql2/promise';
 import * as store from './store';
-import { StoreError } from './store';
+import * as auth from './auth';
+import type { Session } from './auth';
+import { StoreError } from './errors';
 import { initialDataset } from './dataset';
 
-type Handler = (req: Request) => Promise<unknown>;
+type Handler = (req: Request, session: Session) => Promise<unknown>;
+
+export interface AppOptions {
+  allowDemoReset: boolean;
+  /** Marca la cookie como Secure aunque la conexión directa no sea HTTPS. */
+  cookieSecure?: boolean;
+  /** Cantidad de proxies de confianza delante del servidor. */
+  trustProxy?: number;
+}
+
+const SESSION_COOKIE = 'sgad_session';
+
+function sessionToken(req: Request): string | undefined {
+  const cookie = (req.headers.cookie ?? '').split(';').find((c) => c.trim().startsWith(`${SESSION_COOKIE}=`));
+  return cookie?.trim().slice(SESSION_COOKIE.length + 1);
+}
 
 const DB_UNAVAILABLE = [
   'ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'PROTOCOL_CONNECTION_LOST',
@@ -32,62 +49,127 @@ function bodyWithId(req: Request, value: any = req.body): any {
   return value;
 }
 
-export function createApp(pool: Pool, options: { allowDemoReset: boolean }) {
+export function createApp(pool: Pool, options: AppOptions) {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', options.trustProxy ?? 0);
   const api = express.Router();
-  api.use(express.json({ limit: '10mb' }));
+
+  api.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    // El navegador indica de qué sitio viene la solicitud: otro sitio no puede usar la sesión abierta.
+    const site = req.headers['sec-fetch-site'];
+    if (req.method !== 'GET' && site && site !== 'same-origin' && site !== 'none') {
+      return next(new StoreError(403, 'La solicitud no proviene de esta aplicación.'));
+    }
+    next();
+  });
 
   const handle = (handler: Handler) => (req: Request, res: Response, next: NextFunction) => {
-    handler(req).then((result) => res.json(result ?? { ok: true }), next);
+    handler(req, res.locals.session).then((result) => res.json(result ?? { ok: true }), next);
   };
   const ip = (req: Request) => req.ip ?? '';
+  const cookieOptions = (req: Request) => ({
+    httpOnly: true, sameSite: 'strict' as const, path: '/', secure: options.cookieSecure || req.secure,
+  });
 
-  api.get('/state', handle(async () => {
-    const state = await store.loadState(pool);
+  // --- Sesión ---
+  const smallBody = express.json({ limit: '10kb' });
+  api.post('/auth/login', smallBody, (req, res, next) => {
+    auth.login(pool, req.body).then(({ token, session }) => {
+      res.cookie(SESSION_COOKIE, token, { ...cookieOptions(req), maxAge: auth.SESSION_HOURS * 3_600_000 });
+      res.json(auth.publicSession(session));
+    }).catch(next);
+  });
+
+  // Todo lo que sigue exige una sesión.
+  api.use((req, res, next) => {
+    auth.findSession(pool, sessionToken(req)).then((session) => {
+      if (!session) throw new StoreError(401, 'Inicie sesión para continuar.');
+      res.locals.session = session;
+      next();
+    }).catch(next);
+  });
+  api.get('/auth/session', handle(async (_req, session) => auth.publicSession(session)));
+  api.post('/auth/logout', (req, res, next) => {
+    auth.logout(pool, res.locals.session).then(() => {
+      res.clearCookie(SESSION_COOKIE, cookieOptions(req));
+      res.json({ ok: true });
+    }, next);
+  });
+  api.put('/auth/credentials', smallBody, handle((req, session) => auth.changeCredentials(pool, session, req.body)));
+
+  api.use((_req, res, next) => next(res.locals.session.setupRequired
+    ? new StoreError(403, 'Antes de continuar debe crear su contraseña y su PIN de firma.') : undefined));
+  api.use(express.json({ limit: '10mb' }));
+
+  /** Exige al menos uno de los permisos. */
+  const allow = (...permissionIds: string[]) => (_req: Request, res: Response, next: NextFunction) => {
+    store.requirePermission(pool, res.locals.session.userId, ...permissionIds).then(() => next(), next);
+  };
+  const catalogs = allow('administrar_catalogos');
+  const administration = allow('administrar_usuarios');
+
+  api.get('/state', handle(async (_req, session) => {
+    const state = await store.loadStateFor(pool, session.userId);
     if (!state) throw new StoreError(503, 'La base de datos está vacía. Ejecute "npm run db:seed" o "npm run db:import".');
     return state;
   }));
 
-  api.put('/actions/:id', handle(async (req) => {
-    const { baseVersion, userId, summary } = req.body ?? {};
+  // --- Acciones: los permisos dependen del cambio y se validan en actionRules ---
+  api.put('/actions/:id', handle(async (req, session) => {
     const action = bodyWithId(req, req.body?.action);
-    if (!action.folio || ![1, 2, 3, 4, 5].every((n) => action[`section${n}`]) || !userId) {
-      throw new StoreError(400, 'La acción está incompleta.');
-    }
-    return store.saveAction(pool, action, baseVersion ?? null, userId, summary ?? '', ip(req));
+    return store.saveAction(
+      pool, action, req.body.baseVersion ?? null, session.userId, String(req.body.summary ?? '').slice(0, 1000), ip(req));
   }));
-  api.delete('/actions/:id', handle((req) =>
-    store.deleteDraftAction(pool, req.params.id, req.body?.userId, ip(req))));
+  api.post('/actions/:id/signatures', handle(async (req, session) => {
+    const { pin, baseVersion, stage, comment, decision, justification } = req.body ?? {};
+    await auth.verifyPin(pool, session.userId, pin);
+    return store.signAction(
+      pool, req.params.id, baseVersion ?? null, session.userId, { stage, comment, decision, justification }, ip(req));
+  }));
+  api.delete('/actions/:id', handle((req, session) =>
+    store.deleteDraftAction(pool, req.params.id, session.userId, ip(req))));
 
-  api.post('/folios', handle(async (req) => {
+  api.post('/folios', allow('crear_acciones'), handle(async (req) => {
     const { country, area, actionTypeId } = req.body ?? {};
     return store.reserveFolio(pool, country, area, actionTypeId);
   }));
-  api.put('/folio-config', handle(async (req) => {
+
+  // --- Configuración ---
+  api.put('/folio-config', catalogs, handle(async (req) => {
     if (!req.body?.areaSequences) throw new StoreError(400, 'La configuración de folios está incompleta.');
     await store.saveFolioConfig(pool, req.body);
   }));
-  api.put('/folio-config/areas/:code', handle(async (req) => {
+  api.put('/folio-config/areas/:code', catalogs, handle(async (req) => {
     if (!Number.isFinite(req.body?.sequence)) throw new StoreError(400, 'El secuencial no es válido.');
     await store.setAreaSequence(pool, req.params.code, req.body.sequence);
   }));
-  api.put('/document-info', handle(async (req) => { await store.saveDocumentInfo(pool, req.body ?? {}); }));
-
-  api.put('/users/:id', handle(async (req) => { await store.saveUser(pool, bodyWithId(req)); }));
-  api.delete('/users/:id', handle(async (req) => { await store.deleteUser(pool, req.params.id); }));
-  api.put('/roles/:id', handle(async (req) => { await store.saveRole(pool, bodyWithId(req)); }));
-  api.put('/action-types/:id', handle(async (req) => { await store.saveActionType(pool, bodyWithId(req)); }));
-  api.put('/areas/:id', handle(async (req) => { await store.saveArea(pool, bodyWithId(req)); }));
-  const catalogs = { processes: 'processes', sites: 'sites', 'benefit-types': 'benefit_types' } as const;
-  for (const [path, table] of Object.entries(catalogs)) {
-    api.put(`/${path}/:id`, handle(async (req) => { await store.saveCatalogItem(pool, table, bodyWithId(req)); }));
+  api.put('/document-info', catalogs, handle(async (req) => { await store.saveDocumentInfo(pool, req.body ?? {}); }));
+  api.put('/action-types/:id', catalogs, handle(async (req) => { await store.saveActionType(pool, bodyWithId(req)); }));
+  api.put('/areas/:id', catalogs, handle(async (req) => { await store.saveArea(pool, bodyWithId(req)); }));
+  const catalogTables = { processes: 'processes', sites: 'sites', 'benefit-types': 'benefit_types' } as const;
+  for (const [path, table] of Object.entries(catalogTables)) {
+    api.put(`/${path}/:id`, catalogs, handle(async (req) => { await store.saveCatalogItem(pool, table, bodyWithId(req)); }));
   }
 
-  api.post('/notifications', handle(async (req) => { await store.addNotification(pool, req.body ?? {}); }));
-  api.post('/notifications/:id/read', handle(async (req) => { await store.markNotificationRead(pool, req.params.id); }));
+  // --- Usuarios y roles ---
+  api.put('/users/:id', administration, handle((req, session) =>
+    store.saveUser(pool, bodyWithId(req), session.userId, ip(req))));
+  api.post('/users/:id/password-reset', administration, handle((req, session) =>
+    store.resetPassword(pool, req.params.id, session.userId, ip(req))));
+  api.delete('/users/:id', administration, handle((req, session) =>
+    store.deleteUser(pool, req.params.id, session.userId, ip(req))));
+  api.put('/roles/:id', administration, handle((req, session) =>
+    store.saveRole(pool, bodyWithId(req), session.userId, ip(req))));
 
-  api.post('/demo-reset', handle(async () => {
+  // --- Notificaciones ---
+  api.post('/notifications', handle((req, session) => store.addNotification(pool, req.body ?? {}, session.userId)));
+  api.post('/notifications/:id/read', handle(async (req, session) => {
+    await store.markNotificationRead(pool, req.params.id, session.userId);
+  }));
+
+  api.post('/demo-reset', administration, handle(async () => {
     if (!options.allowDemoReset) {
       throw new StoreError(403, 'El restablecimiento de datos demo está deshabilitado en este servidor.');
     }

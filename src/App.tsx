@@ -15,7 +15,12 @@ import { AuditView } from './components/AuditView';
 import { NotificationDrawer } from './components/NotificationDrawer';
 import { SystemHelpModal } from './components/SystemHelpModal';
 
-export default function App() {
+interface AppProps {
+  onOpenAccount: () => void;
+  onLogout: () => void;
+}
+
+export default function App({ onOpenAccount, onLogout }: AppProps) {
   const [actions, setActions] = useState<ImprovementAction[]>(db.getActions());
   const [currentUser, setCurrentUser] = useState<User>(db.getCurrentUser());
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
@@ -108,12 +113,12 @@ export default function App() {
   };
 
   const handleUpdateAction = (updated: ImprovementAction, summary: string) => {
-    db.saveAction(updated, currentUser, summary);
+    db.saveAction(updated, summary);
     setSelectedAction(updated);
   };
 
   const handleSaveNewAction = (newAction: ImprovementAction, sendToReview: boolean) => {
-    db.saveAction(newAction, currentUser, `Nueva acción creada con folio ${newAction.folio}`);
+    db.saveAction(newAction, `Nueva acción creada con folio ${newAction.folio}`);
     setIsCreatingAction(false);
     setSelectedAction(newAction);
     if (sendToReview) {
@@ -194,7 +199,8 @@ export default function App() {
         <Navbar
           sectionLabel={getSectionBreadcrumb()}
           currentUser={currentUser}
-          setCurrentUser={setCurrentUser}
+          onOpenAccount={onOpenAccount}
+          onLogout={onLogout}
           onOpenNotifications={() => setIsNotifDrawerOpen(true)}
           onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
           unreadCount={unreadNotifs}
