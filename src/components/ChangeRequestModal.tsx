@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { GitPullRequest, AlertCircle, X, Check } from 'lucide-react';
 import { User, ImprovementAction, ChangeRequest } from '../types';
 import { generateUUID } from '../services/crypto';
+import { changeableSections, formatOf } from '../services/actionFormats';
 
 interface ChangeRequestModalProps {
   isOpen: boolean;
@@ -18,7 +19,8 @@ export const ChangeRequestModal: React.FC<ChangeRequestModalProps> = ({
   currentUser,
   action,
 }) => {
-  const [affectedSection, setAffectedSection] = useState('1.0 Descripción de la situación actual');
+  const sections = changeableSections(action);
+  const [affectedSection, setAffectedSection] = useState(sections[0].label);
   const [previousValue, setPreviousValue] = useState(action.section1.description);
   const [proposedValue, setProposedValue] = useState('');
   const [justification, setJustification] = useState('');
@@ -29,17 +31,8 @@ export const ChangeRequestModal: React.FC<ChangeRequestModalProps> = ({
 
   const handleSectionChange = (section: string) => {
     setAffectedSection(section);
-    if (section.startsWith('1.0')) {
-      setPreviousValue(action.section1.description);
-    } else if (section.startsWith('2.0')) {
-      setPreviousValue(action.section2.description);
-    } else if (section.startsWith('3.0')) {
-      setPreviousValue(action.section3.benefitsSummaryText);
-    } else if (section.startsWith('4.0')) {
-      setPreviousValue(action.section4.whyJustification);
-    } else {
-      setPreviousValue('Sección general / actividades');
-    }
+    setPreviousValue(sections.find((s) => s.label === section)?.get(action)
+      ?? (section.startsWith('4.0') ? action.section4.whyJustification : 'Sección general / actividades'));
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -99,7 +92,7 @@ export const ChangeRequestModal: React.FC<ChangeRequestModalProps> = ({
         <div className="p-3 bg-blue-50 border-b border-blue-200 text-xs text-blue-900 flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0 text-blue-600" />
           <span>
-            Las secciones autorizadas y firmadas no admiten edición directa. Esta solicitud creará una nueva versión documental ({action.recordVersion} → v2.0) sujeta a nueva aprobación.
+            Las secciones autorizadas y firmadas no admiten edición directa. Esta solicitud creará una nueva versión documental (desde la {action.recordVersion}) sujeta a nueva aprobación.
           </span>
         </div>
 
@@ -114,10 +107,10 @@ export const ChangeRequestModal: React.FC<ChangeRequestModalProps> = ({
               onChange={(e) => handleSectionChange(e.target.value)}
               className="w-full text-xs px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
             >
-              <option value="1.0 Descripción de la situación actual">1.0 Descripción de la situación actual</option>
-              <option value="2.0 Situación propuesta o deseada">2.0 Situación propuesta o deseada</option>
-              <option value="3.0 Beneficios a obtener">3.0 Beneficios a obtener</option>
-              <option value="4.0 Justificación de autorización">4.0 Justificación de autorización</option>
+              {sections.map((s) => <option key={s.key} value={s.label}>{s.label}</option>)}
+              {formatOf(action) === 'mejora' && (
+                <option value="4.0 Justificación de autorización">4.0 Justificación de autorización</option>
+              )}
               <option value="5.0 Cronograma / Alcance de actividades">5.0 Cronograma / Alcance de actividades</option>
             </select>
           </div>

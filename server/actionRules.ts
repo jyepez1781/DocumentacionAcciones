@@ -8,6 +8,9 @@ import type {
   User,
 } from '../src/types';
 import type { AccessPolicy } from '../src/services/accessPolicy';
+import {
+  applyChangedSection, formatData, formatOf, isFormatDataValid, missingForReview, statusAfterReview,
+} from '../src/services/actionFormats';
 import { StoreError } from './errors';
 
 /**
@@ -47,7 +50,8 @@ export function checkShape(a: ImprovementAction): void {
   const activitiesOk = () => a.section5.activities.every((t) =>
     typeof t.id === 'string' && Number.isFinite(t.progressPercentage) && t.progressPercentage >= 0
     && t.progressPercentage <= 100 && isObjectList(t.comments ?? []) && isObjectList(t.attachments ?? []));
-  if (!a.section1 || !a.section2 || typeof a.folio !== 'string' || !a.folio || !lists.every(isObjectList) || !activitiesOk()) {
+  if (!a.section1 || !a.section2 || typeof a.folio !== 'string' || !a.folio || !lists.every(isObjectList) || !activitiesOk()
+    || !isFormatDataValid(a.customData)) {
     invalid('La acción está incompleta o tiene datos no válidos.');
   }
 }
@@ -79,7 +83,7 @@ const contentOf = (a: ImprovementAction) => ({
 });
 
 const signaturesOf = (a: ImprovementAction) => [
-  a.section1.signature, a.section4.signature, a.section5.implementationSignature, a.section6?.verifierSignature,
+  a.section1.signature, a.auditeeSignature, ...(a.followUps ?? []), a.section4.signature, a.section5.implementationSignature, a.section6?.verifierSignature,
 ];
 
 function mergeAttachments(current: ActivityAttachment[], incoming: ActivityAttachment[], user: User): ActivityAttachment[] {
@@ -88,8 +92,17 @@ function mergeAttachments(current: ActivityAttachment[], incoming: ActivityAttac
     known.get(file.id) ?? { id: file.id, name: file.name, size: file.size, uploadedAt: new Date().toISOString(), uploadedBy: user.name });
 }
 
-function applyContent(next: ImprovementAction, incoming: ImprovementAction, user: User): void {
+function applyContent(ctx: RuleContext, next: ImprovementAction, incoming: ImprovementAction): void {
+  const { user } = ctx;
   const content = plain(contentOf(incoming));
+  const auditeeId = content.customData.auditadoUserId;
+  if (auditeeId && formatOf(next) === 'correctiva') {
+    const auditee = ctx.users.find((u) => u.id === auditeeId);
+    if (!auditee || !ctx.policy.canBeAskedToSign(auditee, 'auditado')) {
+      invalid('La persona elegida como Auditado / Responsable del área no existe o está inactiva.');
+    }
+    content.customData.auditado = auditee!.name;
+  }
   next.title = content.title;
   next.process = content.process;
   next.site = content.site;
@@ -201,9 +214,7 @@ function applyChangeRequests(ctx: RuleContext, next: ImprovementAction, incoming
       existing.resolutionNotes = request.resolutionNotes;
       if (existing.status !== 'aprobada') continue;
       next.recordVersion = ((parseFloat(next.recordVersion) || 1) + 1).toFixed(1);
-      if (existing.affectedSection.startsWith('1.0')) next.section1.description = existing.proposedValue;
-      else if (existing.affectedSection.startsWith('2.0')) next.section2.description = existing.proposedValue;
-      else if (existing.affectedSection.startsWith('3.0')) next.section3.benefitsSummaryText = existing.proposedValue;
+      applyChangedSection(next, existing.affectedSection, existing.proposedValue);
     }
   }
 }
@@ -245,6 +256,53 @@ function applyActivities(ctx: RuleContext, next: ImprovementAction, incoming: Im
   };
 }
 
+/** La correctiva enviada a revisión queda en espera de la firma del auditado, si es usuario del sistema. */
+function requestAuditeeSignature(ctx: RuleContext, next: ImprovementAction): void {
+  const auditee = ctx.users.find((u) => u.id === formatData(next).auditadoUserId);
+  if (formatOf(next) !== 'correctiva' || next.auditeeSignature) return;
+  // Si en la corrección se cambió de auditado, la solicitud al anterior ya no aplica.
+  next.signatureRequests = (next.signatureRequests ?? []).filter((r) =>
+    r.stage !== 'auditado' || r.status !== 'pendiente' || r.userId === auditee?.id);
+  const requests = next.signatureRequests;
+  if (!auditee) return;
+  if (requests.some((r) => r.stage === 'auditado' && r.userId === auditee.id && r.status === 'pendiente')) return;
+  next.signatureRequests = [...requests, {
+    id: `sigreq-aud-${randomUUID()}`,
+    stage: 'auditado',
+    userId: auditee.id,
+    userName: auditee.name,
+    userJobTitle: auditee.jobTitle,
+    userDepartment: ctx.policy.getUserAreaInfo(auditee).name,
+    requestedByUserId: ctx.user.id,
+    requestedByUserName: ctx.user.name,
+    requestedAt: new Date().toISOString(),
+    status: 'pendiente',
+    note: 'Firma del Auditado / Responsable del área.',
+  }];
+}
+
+/** La fila de la bitácora ya trae acción, responsable y fechas: con ellas empieza el seguimiento del avance. */
+function addPreventiveActivity(next: ImprovementAction, user: User): void {
+  const data = formatData(next);
+  if (formatOf(next) !== 'preventiva' || next.section5.activities.length > 0 || !data.responsable) return;
+  next.section5.activities = [{
+    id: `act-${randomUUID()}`,
+    consecutiveNumber: 1,
+    activity: next.section2.description,
+    description: '',
+    responsible: data.responsable,
+    plannedStartDate: data.fechaInicio ?? '',
+    plannedEndDate: data.fechaCompromiso ?? '',
+    progressPercentage: 0,
+    status: 'pendiente',
+    priority: 'Media',
+    attachments: [],
+    comments: [],
+    updatedBy: user.name,
+    updatedAt: new Date().toISOString(),
+  }];
+}
+
 /** Cambios de estado que no son una firma. Los demás solo ocurren al firmar. */
 function applyStatus(ctx: RuleContext, next: ImprovementAction, incoming: ImprovementAction): void {
   const { policy, user } = ctx;
@@ -255,15 +313,19 @@ function applyStatus(ctx: RuleContext, next: ImprovementAction, incoming: Improv
   if (to === 'enviado_revision') {
     if (!policy.canSendToReview(next, user)) deny('No tiene permiso para enviar esta acción a revisión.');
     if (!next.section1.signature) deny('La propuesta debe estar firmada antes de enviarla a revisión.');
-  } else if (from === 'enviado_revision' && (to === 'pendiente_autorizacion' || to === 'en_correccion')) {
+    const missing = missingForReview(next);
+    if (missing.length > 0) invalid(`Falta completar: ${missing.join(', ')}.`);
+    requestAuditeeSignature(ctx, next);
+  } else if (from === 'enviado_revision' && (to === statusAfterReview(next) || to === 'en_correccion')) {
     const check = policy.canSignStage(next, 'revision', user);
     if (!check.allowed) deny(check.reason!);
-    if (to === 'pendiente_autorizacion') {
+    if (to !== 'en_correccion') {
       if (!next.section1.signature) deny('El proponente debe firmar la propuesta antes de aprobar la revisión.');
       const now = new Date();
       next.signatureRequests = (next.signatureRequests ?? []).map((r) =>
         r.stage === 'revision' && r.status === 'pendiente' ? { ...r, status: 'firmado', signedAt: now.toISOString() } : r);
       next.section2.reviewComments = `Revisado y conforme por ${user.name} el ${now.toLocaleDateString('es-EC', { timeZone: TIME_ZONE })}`;
+      if (to === 'en_implementacion') addPreventiveActivity(next, user);
     } else {
       const added = incoming.section4.returnHistory.slice(next.section4.returnHistory.length);
       const reason = String(added.at(-1)?.reason ?? '').trim();
@@ -276,7 +338,17 @@ function applyStatus(ctx: RuleContext, next: ImprovementAction, incoming: Improv
     }
     if (!incoming.section6) return invalid('Falta la evaluación de efectividad.');
     if (!Object.hasOwn(EFFECTIVENESS_STATUS, incoming.section6.result)) return invalid('El resultado de la evaluación no es válido.');
-    next.section6 = { ...incoming.section6, verifierName: user.name, verifierSignature: undefined };
+    const isCorrective = formatOf(next) === 'correctiva';
+    if (isCorrective && (!['Efectiva', 'No efectiva'].includes(incoming.section6.result)
+      || typeof incoming.section6.nonConformityClosed !== 'boolean')) {
+      invalid('Indique Sí o No en "Efectiva" y en "No conformidad cerrada".');
+    }
+    next.section6 = {
+      ...incoming.section6,
+      nonConformityClosed: isCorrective ? incoming.section6.nonConformityClosed : undefined,
+      verifierName: user.name,
+      verifierSignature: undefined,
+    };
   } else {
     deny('Ese cambio de estado no está permitido.');
   }
@@ -308,6 +380,7 @@ export function describeChanges(before: ImprovementAction, after: ImprovementAct
     ['solicitudes de firma', before.signatureRequests, after.signatureRequests],
     ['solicitudes de cambio', before.changeRequests, after.changeRequests],
     ['firma de la propuesta retirada', Boolean(before.section1.signature), Boolean(after.section1.signature)],
+    ['firma del auditado retirada', Boolean(before.auditeeSignature), Boolean(after.auditeeSignature)],
   ];
   const changed = parts.filter(([, x, y]) => !same(x, y)).map(([name]) => name);
   if (before.status !== after.status) changed.unshift(`estado ${before.status} a ${after.status}`);
@@ -331,9 +404,10 @@ export function applyUpdate(ctx: RuleContext, current: ImprovementAction, incomi
   if (!same(contentOf(current), sent) && !same(contentOf(next), sent)) {
     const check = policy.canEditSection1To4(current, user);
     if (!check.allowed) deny(check.reason!);
-    applyContent(next, incoming, user);
-    // La firma certificaba el texto anterior: el proponente debe volver a firmar.
+    applyContent(ctx, next, incoming);
+    // Las firmas certificaban el texto anterior: hay que volver a firmar.
     next.section1.signature = undefined;
+    next.auditeeSignature = undefined;
   }
   applyActivities(ctx, next, incoming);
   applyObservers(ctx, next, incoming);
@@ -359,12 +433,11 @@ export function prepareNew(ctx: RuleContext, incoming: ImprovementAction, parent
   } else if (!policy.canCreateAction(user)) {
     deny('No tiene permiso para crear acciones.');
   }
-  const isSent = incoming.status === 'enviado_revision';
-  if (isSent && !policy.hasPermission(user, 'enviar_revision')) deny('No tiene permiso para enviar acciones a revisión.');
+  if (incoming.status !== 'borrador') invalid('Guarde la acción y fírmela antes de enviarla a revisión.');
 
   const next: ImprovementAction = {
     ...incoming,
-    status: isSent ? 'enviado_revision' : 'borrador',
+    status: 'borrador',
     createdAt: new Date().toISOString(),
     createdByUserId: user.id,
     recordVersion: '1.0',
@@ -381,13 +454,15 @@ export function prepareNew(ctx: RuleContext, incoming: ImprovementAction, parent
     },
     section5: { activities: [], generalProgress: 0 },
     section6: undefined,
+    auditeeSignature: undefined,
+    followUps: undefined,
     sharedWith: [],
     signatureRequests: [],
     changeRequests: [],
     historyLogs: [],
   };
-  applyContent(next, incoming, user);
-  addSignatureRequests(ctx, next, incoming, isSent ? 'revision' : undefined);
+  applyContent(ctx, next, incoming);
+  addSignatureRequests(ctx, next, incoming);
   appendHistory(next, incoming, 0, user);
   return next;
 }
@@ -398,6 +473,8 @@ export interface SignatureInput {
   /** Solo para la autorización. */
   decision?: 'SI' | 'NO';
   justification?: string;
+  /** Solo para los seguimientos de la correctiva. */
+  followUp?: { description?: string; evidence?: string; complies?: boolean };
 }
 
 const EFFECTIVENESS_STATUS = {
@@ -424,7 +501,20 @@ export function applySignature(
   if (stage === 'propuesta') decision = 'Propuesta';
   else if (stage === 'implementacion_cierre') decision = 'Implementación Concluida';
   else if (stage === 'evaluacion_efectividad') decision = 'Efectividad Verificada';
-  else if (stage === 'autorizacion') {
+  else if (stage === 'auditado') decision = 'Enterado';
+  else if (stage === 'seguimiento_1' || stage === 'seguimiento_2') {
+    const description = String(input.followUp?.description ?? '').trim();
+    const complies = input.followUp?.complies;
+    if (!description) return invalid('Describa la evaluación y seguimiento.');
+    if (typeof complies !== 'boolean') return invalid('Indique si cumple, Sí o No.');
+    decision = complies ? 'Seguimiento: Cumple' : 'Seguimiento: No cumple';
+    next.followUps = [...(next.followUps ?? []), {
+      position: stage === 'seguimiento_1' ? 1 : 2,
+      description,
+      evidence: String(input.followUp?.evidence ?? '').trim() || undefined,
+      complies,
+    }];
+  } else if (stage === 'autorizacion') {
     const justification = String(input.justification ?? '').trim();
     if (input.decision !== 'SI' && input.decision !== 'NO') return invalid('Debe indicar la decisión, Sí o No.');
     if (!justification) return invalid('La justificación de la decisión es obligatoria.');
@@ -452,6 +542,7 @@ export function applySignature(
     authorization: [next.section4.decision, next.section4.whyJustification],
     activities: next.section5.activities,
     evaluation: next.section6,
+    followUps: next.followUps,
   })).digest('hex');
   const signature: ElectronicSignature = {
     id: `sig-${randomUUID()}`,
@@ -472,27 +563,13 @@ export function applySignature(
 
   if (stage === 'propuesta') {
     next.section1.signature = signature;
+  } else if (stage === 'auditado') {
+    next.auditeeSignature = signature;
+  } else if (stage === 'seguimiento_1' || stage === 'seguimiento_2') {
+    next.followUps!.at(-1)!.signature = signature;
   } else if (stage === 'autorizacion') {
     next.section4.signature = signature;
     next.status = input.decision === 'SI' ? 'en_implementacion' : 'rechazado';
-    if (input.decision === 'SI' && next.section5.activities.length === 0) {
-      next.section5.activities = [{
-        id: `act-${randomUUID()}`,
-        consecutiveNumber: 1,
-        activity: 'Planificación detallada y asignación de recursos operativos',
-        description: 'Definición de cronograma fino y equipo ejecutor.',
-        responsible: 'Sistemas / Operaciones',
-        plannedStartDate: today,
-        plannedEndDate: new Date(now.getTime() + 14 * 86_400_000).toISOString().slice(0, 10),
-        progressPercentage: 0,
-        status: 'pendiente',
-        priority: 'Alta',
-        attachments: [],
-        comments: [],
-        updatedBy: user.name,
-        updatedAt: signedAt,
-      }];
-    }
   } else if (stage === 'implementacion_cierre') {
     next.section5.implementationSignature = signature;
     next.status = 'pendiente_evaluacion';
@@ -504,7 +581,9 @@ export function applySignature(
       verifierName: user.name,
       evaluationDate: now.toLocaleDateString('es-EC', { timeZone: TIME_ZONE, day: 'numeric', month: 'long', year: 'numeric' }),
     };
-    next.status = EFFECTIVENESS_STATUS[evaluation.result as keyof typeof EFFECTIVENESS_STATUS] ?? 'cerrada';
+    next.status = evaluation.nonConformityClosed
+      ? 'cerrada'
+      : EFFECTIVENESS_STATUS[evaluation.result as keyof typeof EFFECTIVENESS_STATUS] ?? 'cerrada';
   }
 
   next.signatureRequests = (next.signatureRequests ?? []).map((r) =>

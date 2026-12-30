@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ShieldCheck, Lock, AlertTriangle, X, Check, KeyRound } from 'lucide-react';
 import { User, ElectronicSignature, ImprovementAction } from '../types';
-import { db } from '../services/db';
+import { SignatureRequestBody, db } from '../services/db';
 
 interface SignatureModalProps {
   isOpen: boolean;
@@ -12,6 +12,9 @@ interface SignatureModalProps {
   stageTitle: string;
   decisionText: ElectronicSignature['decision'];
   summaryText: string;
+  /** Correctiva: evaluación y seguimiento que se registra con esta firma. */
+  followUp?: SignatureRequestBody['followUp'];
+  onSigned?: () => void;
 }
 
 export const SignatureModal: React.FC<SignatureModalProps> = ({
@@ -23,6 +26,8 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
   stageTitle,
   decisionText,
   summaryText,
+  followUp,
+  onSigned,
 }) => {
   const [pin, setPin] = useState('');
   const [comment, setComment] = useState('');
@@ -60,7 +65,9 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
           decision: decisionText === 'Autorizado' ? 'SI' as const : 'NO' as const,
           justification: summaryText,
         }),
+        ...(followUp && { followUp }),
       });
+      onSigned?.();
       handleClose();
     } catch (err: any) {
       setError(err?.message || 'No se pudo registrar la firma.');

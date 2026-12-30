@@ -68,6 +68,8 @@ export const AdvancedSearch: React.FC<AdvancedSearchProps> = ({
       const inDesc1 = action.section1.description.toLowerCase().includes(q);
       const inDesc2 = action.section2.description.toLowerCase().includes(q);
       const inBenefits = action.section3.benefitsSummaryText.toLowerCase().includes(q);
+      const inFormatData = Object.entries(action.customData ?? {}).some(
+        ([key, value]) => key !== 'auditadoUserId' && String(value).toLowerCase().includes(q));
       const inProponent = action.section1.proponentName.toLowerCase().includes(q);
       const inAuthorizer = action.section4.authorizerName.toLowerCase().includes(q);
       const inEval = action.section6?.description.toLowerCase().includes(q) || false;
@@ -76,7 +78,7 @@ export const AdvancedSearch: React.FC<AdvancedSearchProps> = ({
         act.activity.toLowerCase().includes(q) || act.responsible.toLowerCase().includes(q)
       );
 
-      if (!inFolio && !inTitle && !inProcess && !inDesc1 && !inDesc2 && !inBenefits && !inProponent && !inAuthorizer && !inEval && !inTags && !inActivities) {
+      if (!inFolio && !inTitle && !inProcess && !inDesc1 && !inDesc2 && !inBenefits && !inFormatData && !inProponent && !inAuthorizer && !inEval && !inTags && !inActivities) {
         return false;
       }
     }

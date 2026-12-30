@@ -44,11 +44,11 @@ export interface ActionTypeConfig {
   name: string; // Ej. Acción de Mejora, Acción Preventiva, Acción Correctiva
   shortName: string; // Ej. Mejora, Preventiva, Correctiva
   description: string;
-  documentCode: string; // Ej. FR-GC-26, FR-GC-27, FR-GC-28
+  documentCode: string; // Ej. FR-GC-26, FR-GC-25, FR-GC-07
   documentRevision: string; // Ej. REV. 00
   badgeColor: 'orange' | 'blue' | 'rose' | 'emerald' | 'purple' | 'slate';
   isActive: boolean;
-  hasCustomTemplate: boolean; // true para AM (FR-GC-26); false hasta cargar plantilla específica
+  hasCustomTemplate: boolean; // true si el sistema tiene su formato propio (AM, AP y AC)
   order: number;
 }
 
@@ -139,13 +139,22 @@ export interface ActivityItem {
 
 export interface ElectronicSignature {
   id: string;
-  stage: 'propuesta' | 'revision' | 'autorizacion' | 'implementacion_cierre' | 'evaluacion_efectividad';
+  stage:
+    | 'propuesta'
+    | 'auditado' // Correctiva: auditado o responsable del área
+    | 'revision'
+    | 'autorizacion'
+    | 'implementacion_cierre'
+    | 'seguimiento_1' // Correctiva: primera y segunda evaluación y seguimiento
+    | 'seguimiento_2'
+    | 'evaluacion_efectividad';
   userId: string;
   userName: string;
   jobTitle: string;
   signedAt: string;
   timeZone: string;
-  decision: 'Propuesta' | 'Revisado y Aprobado' | 'Autorizado' | 'Rechazado' | 'Implementación Concluida' | 'Efectividad Verificada';
+  decision: 'Propuesta' | 'Revisado y Aprobado' | 'Autorizado' | 'Rechazado' | 'Implementación Concluida' | 'Efectividad Verificada'
+    | 'Enterado' | 'Seguimiento: Cumple' | 'Seguimiento: No cumple';
   comment?: string;
   ipAddress?: string;
   contentHash: string; // SHA-256 simulation
@@ -175,6 +184,18 @@ export interface EffectivenessEvaluation {
   complementaryActionRequired: boolean;
   complementaryActionFolio?: string;
   nextReviewDate?: string;
+  /** Correctiva: "No conformidad cerrada", Sí o No. */
+  nonConformityClosed?: boolean;
+}
+
+/** Correctiva: bloque "Evaluación y seguimiento". Se registra firmado; la fecha y quién validó salen de la firma. */
+export interface FollowUp {
+  position: 1 | 2;
+  description: string;
+  /** Nombre o enlace de la evidencia anexa. */
+  evidence?: string;
+  complies: boolean;
+  signature?: ElectronicSignature;
 }
 
 export interface ChangeRequest {
@@ -297,7 +318,11 @@ export interface ImprovementAction {
   // 6.0 Evaluación de la efectividad
   section6?: EffectivenessEvaluation;
 
-  // Extensible metadata & type-specific form fields (para formatos Preventiva / Correctiva / futuros)
+  // Solo correctiva (FR-GC-07)
+  auditeeSignature?: ElectronicSignature;
+  followUps?: FollowUp[];
+
+  // Campos propios de cada formato: ver FormatData en services/actionFormats.ts
   customData?: Record<string, any>;
 
   // Metadata, Sharing, Signature Requests & Relations

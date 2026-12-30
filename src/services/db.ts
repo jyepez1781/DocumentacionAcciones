@@ -74,6 +74,8 @@ export interface SignatureRequestBody {
   /** Solo para la autorización. */
   decision?: 'SI' | 'NO';
   justification?: string;
+  /** Solo para los seguimientos de la correctiva. */
+  followUp?: { description: string; evidence?: string; complies: boolean };
 }
 
 const REFRESH_INTERVAL_MS = 30_000;
@@ -911,9 +913,12 @@ class StorageEngine extends AccessPolicy {
 
     const stageLabels: Record<ElectronicSignature['stage'], string> = {
       propuesta: 'Propuesta (Sección 1.0)',
+      auditado: 'Auditado / Responsable del Área',
       revision: 'Revisión Técnica',
       autorizacion: 'Autorización (Sección 4.0)',
       implementacion_cierre: 'Cierre de Implementación (Sección 5.0)',
+      seguimiento_1: 'Primera Evaluación y Seguimiento',
+      seguimiento_2: 'Segunda Evaluación y Seguimiento',
       evaluacion_efectividad: 'Evaluación de Efectividad (Sección 6.0)',
     };
 

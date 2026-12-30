@@ -48,7 +48,7 @@ export const SystemHelpModal: React.FC<SystemHelpModalProps> = ({ isOpen, onClos
             <ul className="list-disc pl-5 space-y-1">
               <li><strong>Capa de Presentación:</strong> SPA responsive construida con React 19, TypeScript y Tailwind CSS. Cumple con la regla de 60-30-10 de diseño y el Top Bar Contract.</li>
               <li><strong>Capa de Lógica de Negocio y Flujo:</strong> Motor de estados de 15 etapas que evalúa reglas de negocio, segregación de funciones e inmutabilidad posterior a firmas.</li>
-              <li><strong>Capa Criptográfica y Firma Electrónica:</strong> Generación de firmas digitales internas con hashes SHA-256 inmutables, sellado de tiempo y código QR de validación en FirmaEC/SGAD.</li>
+              <li><strong>Capa Criptográfica y Firma Electrónica:</strong> Generación de firmas digitales internas con hashes SHA-256 inmutables, sellado de tiempo y código QR.</li>
               <li><strong>Capa de Persistencia y Auditoría:</strong> Base de datos MySQL compartida entre usuarios, con historial inmutable de auditoría, secuencias atómicas de folio y catálogos desacoplados.</li>
             </ul>
           </section>
@@ -60,7 +60,7 @@ export const SystemHelpModal: React.FC<SystemHelpModalProps> = ({ isOpen, onClos
               <span>Modelo de Datos</span>
             </h3>
             <p>
-              El modelo replica la estructura exacta del formato Carso <strong>FR-GC-26</strong>:
+              Cada tipo de acción sigue su formato: mejora <strong>FR-GC-26</strong>, preventiva <strong>FR-GC-25</strong> (bitácora) y correctiva <strong>FR-GC-07</strong>. Estructura de la acción de mejora:
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px] bg-slate-50 p-3 rounded-lg border border-slate-200">
               <div>• <code>ImprovementAction</code> (Folio, Estado, Versión, Código, Rev)</div>
@@ -210,10 +210,10 @@ export const SystemHelpModal: React.FC<SystemHelpModalProps> = ({ isOpen, onClos
               <span>Estrategia de Firma Electrónica Interna</span>
             </h3>
             <p>
-              Cada firma incluye reautenticación con el PIN personal de cada usuario, comprobado en el servidor, cálculo de hash SHA-256 sobre el contenido certificado, marca de tiempo y código QR que emula la validación institucional en FirmaEC con el texto:
+              Cada firma incluye reautenticación con el PIN personal de cada usuario, comprobado en el servidor, cálculo de hash SHA-256 sobre el contenido certificado, marca de tiempo y código QR. En pantalla se muestra el sello con el texto:
             </p>
             <div className="p-3 bg-slate-900 text-white rounded-lg font-mono text-[11px] space-y-0.5">
-              <div>Validez en FirmaEC / SGAD</div>
+              <div>Firma interna SGAD</div>
               <div>Firmado electrónicamente por: [NOMBRE COMPLETO]</div>
               <div>Time Stamping Security Data · Certificado Digital Carso</div>
             </div>
@@ -234,7 +234,7 @@ export const SystemHelpModal: React.FC<SystemHelpModalProps> = ({ isOpen, onClos
               <div className="p-2 bg-slate-50 border rounded">• Listado General de Acciones con filtros y búsqueda</div>
               <div className="p-2 bg-slate-50 border rounded">• Formulario de Creación con foliación atómica</div>
               <div className="p-2 bg-slate-50 border rounded">• Detalle de Acción por Secciones 1.0 a 6.0</div>
-              <div className="p-2 bg-slate-50 border rounded">• <strong>Formato Oficial Imprimible FR-GC-26 (Págs. 1 y 2 exactas)</strong></div>
+              <div className="p-2 bg-slate-50 border rounded">• <strong>Formatos imprimibles FR-GC-26, FR-GC-25 y FR-GC-07</strong></div>
               <div className="p-2 bg-slate-50 border rounded">• Modal de Firma Electrónica con PIN y QR</div>
               <div className="p-2 bg-slate-50 border rounded">• Gestión Dinámica de Actividades y Semáforo</div>
               <div className="p-2 bg-slate-50 border rounded">• Solicitudes Formales de Cambio (Control de Versiones)</div>

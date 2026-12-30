@@ -22,6 +22,7 @@ const CHILD_TABLES = [
   'action_returns',
   'action_activities', // borra en cascada sus adjuntos y comentarios
   'action_evaluations',
+  'action_followups',
   'action_observers',
   'action_signature_requests',
   'action_change_requests',
@@ -99,8 +100,10 @@ async function insertChildren(conn: PoolConnection, a: ImprovementAction): Promi
 
   const signatures: Array<[string, ElectronicSignature | undefined]> = [
     ['propuesta', a.section1.signature],
+    ['auditado', a.auditeeSignature],
     ['autorizacion', a.section4.signature],
     ['implementacion_cierre', a.section5.implementationSignature],
+    ...(a.followUps ?? []).map((f): [string, ElectronicSignature | undefined] => [`seguimiento_${f.position}`, f.signature]),
     ['evaluacion_efectividad', a.section6?.verifierSignature],
   ];
   await insertRows(conn, 'action_signatures', signatures.flatMap(([slot, s]) => (s ? [{
@@ -199,8 +202,16 @@ async function insertChildren(conn: PoolConnection, a: ImprovementAction): Promi
       complementary_action_required: Boolean(e.complementaryActionRequired),
       complementary_action_folio: e.complementaryActionFolio ?? null,
       next_review_date: e.nextReviewDate ?? null,
+      non_conformity_closed: e.nonConformityClosed ?? null,
     }]);
   }
+  await insertRows(conn, 'action_followups', (a.followUps ?? []).map((f) => ({
+    action_id,
+    position: f.position,
+    description: f.description,
+    evidence: f.evidence ?? null,
+    complies: f.complies,
+  })));
 
   await insertRows(conn, 'action_observers', (a.sharedWith ?? []).map((o, position) => ({
     action_id,
@@ -307,6 +318,7 @@ export async function loadActions(
   const activityFiles = await childrenOf('activity_attachments', 'activity_position, position', activityKey);
   const activityComments = await childrenOf('activity_comments', 'activity_position, position', activityKey);
   const evaluations = await childrenOf('action_evaluations', 'action_id');
+  const followUps = await childrenOf('action_followups', 'position');
   const observers = await childrenOf('action_observers', 'position');
   const signatureRequests = await childrenOf('action_signature_requests', 'position');
   const changeRequests = await childrenOf('action_change_requests', 'position');
@@ -446,7 +458,16 @@ export async function loadActions(
         complementaryActionRequired: Boolean(e.complementary_action_required),
         complementaryActionFolio: opt(e.complementary_action_folio),
         nextReviewDate: opt(e.next_review_date),
+        nonConformityClosed: e.non_conformity_closed === null ? undefined : Boolean(e.non_conformity_closed),
       },
+      auditeeSignature: signature('auditado'),
+      followUps: followUps(r.id).length === 0 ? undefined : followUps(r.id).map((f) => ({
+        position: f.position,
+        description: f.description,
+        evidence: opt(f.evidence),
+        complies: Boolean(f.complies),
+        signature: signature(`seguimiento_${f.position}`),
+      })),
       sharedWith: observers(r.id).map((o) => ({
         userId: o.user_id,
         userName: o.user_name,

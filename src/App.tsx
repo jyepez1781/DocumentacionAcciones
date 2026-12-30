@@ -117,20 +117,10 @@ export default function App({ onOpenAccount, onLogout }: AppProps) {
     setSelectedAction(updated);
   };
 
-  const handleSaveNewAction = (newAction: ImprovementAction, sendToReview: boolean) => {
+  const handleSaveNewAction = (newAction: ImprovementAction) => {
     db.saveAction(newAction, `Nueva acción creada con folio ${newAction.folio}`);
     setIsCreatingAction(false);
     setSelectedAction(newAction);
-    const reviewerIds = sendToReview ? (newAction.signatureRequests ?? []).map((r) => r.userId) : [];
-    for (const userId of reviewerIds) {
-      db.addNotification({
-        userId,
-        title: 'Acción Enviada a Revisión',
-        message: `La acción ${newAction.folio} fue enviada a revisión técnica.`,
-        actionFolio: newAction.folio,
-        type: 'info',
-      });
-    }
   };
 
   const handleSidebarNavigate = (tab: string, typeFilter?: string) => {

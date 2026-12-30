@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ElectronicSignature, ImprovementAction, User } from '../types';
 import { db } from '../services/db';
+import { formatOf } from '../services/actionFormats';
 import { ShieldCheck, X, Search, Send, CheckCircle2, Clock } from 'lucide-react';
 
 interface RequestSignatureModalProps {
@@ -11,13 +12,24 @@ interface RequestSignatureModalProps {
   onActionUpdated: (updated: ImprovementAction) => void;
 }
 
-const STAGE_OPTIONS: Array<{ value: ElectronicSignature['stage']; label: string }> = [
-  { value: 'propuesta', label: '1.0 Propuesta de Acción' },
-  { value: 'revision', label: '2.0 Revisión Técnica / Calidad' },
-  { value: 'autorizacion', label: '4.0 Autorización Directiva' },
-  { value: 'implementacion_cierre', label: '5.0 Cierre de Implementación' },
-  { value: 'evaluacion_efectividad', label: '6.0 Evaluación de Efectividad' },
-];
+type StageOption = { value: ElectronicSignature['stage']; label: string };
+
+/** Etapas que se pueden solicitar en cada formato. Al auditado se le pide la firma al enviar a revisión. */
+const stageOptions = (action: ImprovementAction): StageOption[] => {
+  const format = formatOf(action);
+  return [
+    { value: 'propuesta', label: format === 'correctiva' ? 'Detectó / Auditor' : 'Propuesta de Acción' },
+    { value: 'revision', label: 'Revisión Técnica / Calidad' },
+    ...(format === 'mejora' || action.status === 'pendiente_autorizacion'
+      ? [{ value: 'autorizacion', label: '4.0 Autorización Directiva' } as const] : []),
+    { value: 'implementacion_cierre', label: 'Cierre de Implementación' },
+    ...(format === 'correctiva' ? [
+      { value: 'seguimiento_1', label: 'Primera Evaluación y Seguimiento' } as const,
+      { value: 'seguimiento_2', label: 'Segunda Evaluación y Seguimiento' } as const,
+    ] : []),
+    { value: 'evaluacion_efectividad', label: 'Evaluación de Efectividad' },
+  ];
+};
 
 export const RequestSignatureModal: React.FC<RequestSignatureModalProps> = ({
   isOpen,
@@ -110,7 +122,7 @@ export const RequestSignatureModal: React.FC<RequestSignatureModalProps> = ({
               }}
               className="w-full text-xs px-3 py-2 border border-slate-300 rounded-lg bg-white font-semibold"
             >
-              {STAGE_OPTIONS.map((opt) => (
+              {stageOptions(action).map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>

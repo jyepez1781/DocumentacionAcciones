@@ -1,45 +1,44 @@
 import React, { useState } from 'react';
-import { 
-  ImprovementAction, 
-  User, 
-  BenefitItem, 
-  BenefitType, 
+import {
+  ImprovementAction,
+  User,
+  BenefitItem,
+  BenefitType,
   ActionTypeId
 } from '../types';
 import { db } from '../services/db';
 import { generateUUID } from '../services/crypto';
 import { getActionTypeBadgeClasses, getActionTypeCardBorderActive } from '../services/actionTypeUtils';
-import { 
-  FilePlus2, 
-  ArrowLeft, 
-  Send, 
-  Plus, 
-  Trash2, 
-  Tag, 
-  Building2, 
-  Layers, 
-  CheckCircle2, 
-  AlertCircle 
-} from 'lucide-react';
+import { FormatData, formatData, formatOfType } from '../services/actionFormats';
+import { Field, FormatSection, SelectField, YesNoField } from './FormFields';
+import { FilePlus2, ArrowLeft, Save, Trash2, Layers, AlertCircle } from 'lucide-react';
 
 interface ActionFormProps {
   currentUser: User;
   initialActionType?: ActionTypeId;
+  /** Borrador o acción devuelta que se va a corregir. Sin ella, se crea una nueva. */
+  actionToEdit?: ImprovementAction;
   onCancel: () => void;
-  onSaveAction: (action: ImprovementAction, isSendToReview: boolean) => void;
+  onSaveAction: (action: ImprovementAction) => void;
 }
+
+const longDate = (day: string) =>
+  new Date(`${day}T12:00:00`).toLocaleDateString('es-EC', { day: 'numeric', month: 'long', year: 'numeric' });
+const today = () => new Date().toLocaleDateString('en-CA');
 
 export const ActionForm: React.FC<ActionFormProps> = ({
   currentUser,
   initialActionType,
+  actionToEdit,
   onCancel,
   onSaveAction,
 }) => {
-  const processes = db.getProcesses().filter((p) => p.isActive);
+  const processes = db.getProcesses().filter((p) => p.isActive || p.name === actionToEdit?.process);
   const areas = db.getAreas().filter((a) => a.isActive);
-  const sites = db.getSites().filter((s) => s.isActive);
+  const sites = db.getSites().filter((s) => s.isActive || s.name === actionToEdit?.site);
   const benefitTypes = db.getBenefitTypes().filter((b) => b.isActive);
   const actionTypes = db.getActionTypes().filter((t) => t.isActive);
+  const signers = db.getUsers().filter((u) => db.canBeAskedToSign(u, 'auditado'));
   const docInfo = db.getDocumentInfo();
   const folioConfig = db.getFolioConfig();
 
@@ -49,51 +48,41 @@ export const ActionForm: React.FC<ActionFormProps> = ({
 
   // Basic info state
   const [selectedActionType, setSelectedActionType] = useState<ActionTypeId>(
-    (initialActionType && actionTypes.some((t) => t.id === initialActionType)
-      ? initialActionType
-      : actionTypes[0]?.id) || 'mejora'
+    (actionToEdit && db.getActionTypeMeta(actionToEdit).id)
+      || (initialActionType && actionTypes.some((t) => t.id === initialActionType)
+        ? initialActionType
+        : actionTypes[0]?.id) || 'mejora'
   );
   const selectedTypeMeta = db.getActionTypeMeta(selectedActionType);
-  const effectiveDocCode =
-    selectedTypeMeta.id === 'mejora'
-      ? docInfo.documentCode
-      : selectedTypeMeta.documentCode || docInfo.documentCode;
-  const effectiveDocRevision =
-    selectedTypeMeta.id === 'mejora'
-      ? docInfo.documentRevision
-      : selectedTypeMeta.documentRevision || docInfo.documentRevision;
+  const format = formatOfType(selectedTypeMeta.id);
+  const effectiveDocCode = actionToEdit?.documentCode
+    ?? (selectedTypeMeta.id === 'mejora' ? docInfo.documentCode : selectedTypeMeta.documentCode || docInfo.documentCode);
+  const effectiveDocRevision = actionToEdit?.documentRevision
+    ?? (selectedTypeMeta.id === 'mejora' ? docInfo.documentRevision : selectedTypeMeta.documentRevision || docInfo.documentRevision);
 
-  const [title, setTitle] = useState('');
-  const [selectedCountry, setSelectedCountry] = useState(currentUser.country || folioConfig.countryCode || 'ECU');
-  const [selectedProcess, setSelectedProcess] = useState(processes[0]?.name || 'CALIFICACIÓN DE PROVEEDORES');
-  const [selectedArea, setSelectedArea] = useState(defaultAreaCode);
-  const [selectedSite, setSelectedSite] = useState(sites[0]?.name || 'Quito - Oficina Matriz');
+  const [title, setTitle] = useState(actionToEdit?.title ?? '');
+  const [selectedCountry, setSelectedCountry] = useState(actionToEdit?.country || currentUser.country || folioConfig.countryCode || 'ECU');
+  const [selectedProcess, setSelectedProcess] = useState(actionToEdit?.process ?? processes[0]?.name ?? '');
+  const [otherProcesses, setOtherProcesses] = useState<string[]>(
+    (actionToEdit?.section1.relatedProcesses ?? []).filter((p) => p !== actionToEdit?.process));
+  const [selectedArea, setSelectedArea] = useState(actionToEdit?.area ?? defaultAreaCode);
+  const [selectedSite, setSelectedSite] = useState(actionToEdit?.site ?? sites[0]?.name ?? '');
   const [tagInput, setTagInput] = useState('');
-  const [tags, setTags] = useState<string[]>(['Proveedores', 'Cero Papel', 'Control Documental']);
+  const [tags, setTags] = useState<string[]>(actionToEdit?.tags ?? []);
 
-  // Section 1.0
-  const [date1, setDate1] = useState(new Date().toLocaleDateString('es-EC', { day: 'numeric', month: 'long', year: 'numeric' }));
-  const [desc1, setDesc1] = useState('');
+  // Contenido común. La fecha de una acción existente se conserva mientras no se elija otra.
+  const [date1, setDate1] = useState(actionToEdit ? '' : today());
+  const [desc1, setDesc1] = useState(actionToEdit?.section1.description ?? '');
+  const [desc2, setDesc2] = useState(actionToEdit?.section2.description ?? '');
+  const [objective2, setObjective2] = useState(actionToEdit?.section2.expectedObjective ?? '');
+  const [scope2, setScope2] = useState(actionToEdit?.section2.scope ?? '');
+  const [result2, setResult2] = useState(actionToEdit?.section2.expectedResult ?? '');
+  const [benefitsSummary, setBenefitsSummary] = useState(actionToEdit?.section3.benefitsSummaryText ?? '');
+  const [benefitItems, setBenefitItems] = useState<BenefitItem[]>(actionToEdit?.section3.items ?? []);
 
-  // Section 2.0
-  const [desc2, setDesc2] = useState('');
-  const [objective2, setObjective2] = useState('');
-  const [scope2, setScope2] = useState('');
-  const [result2, setResult2] = useState('');
-
-  // Section 3.0
-  const [benefitsSummary, setBenefitsSummary] = useState('');
-  const [benefitItems, setBenefitItems] = useState<BenefitItem[]>([
-    {
-      id: 'ben-new-1',
-      description: 'Eliminación del uso de papel y digitalización del proceso',
-      type: 'Reducción de papel',
-      indicator: 'Porcentaje de expedientes digitales',
-      expectedValue: '100',
-      unit: '%',
-      expectedEvidence: 'Módulo web de gestión documental',
-    },
-  ]);
+  // Campos propios de la preventiva y la correctiva
+  const [data, setData] = useState<FormatData>(actionToEdit ? formatData(actionToEdit) : { detectadoPor: currentUser.name });
+  const setField = (key: keyof FormatData) => (value: string) => setData((d) => ({ ...d, [key]: value }));
 
   // Benefit item modal inputs
   const [newBenDesc, setNewBenDesc] = useState('');
@@ -125,10 +114,10 @@ export const ActionForm: React.FC<ActionFormProps> = ({
         id: `ben-${generateUUID()}`,
         description: newBenDesc.trim(),
         type: newBenType,
-        indicator: newBenIndicator.trim() || 'Indicador de cumplimiento',
-        expectedValue: newBenValue.trim() || '100',
-        unit: newBenUnit.trim() || '%',
-        expectedEvidence: 'Reporte del sistema',
+        indicator: newBenIndicator.trim(),
+        expectedValue: newBenValue.trim(),
+        unit: newBenUnit.trim(),
+        expectedEvidence: '',
       },
     ]);
     setNewBenDesc('');
@@ -141,19 +130,53 @@ export const ActionForm: React.FC<ActionFormProps> = ({
     setBenefitItems(benefitItems.filter((b) => b.id !== id));
   };
 
-  const handleSubmit = async (sendToReview: boolean) => {
+  const handleSubmit = async () => {
     if (isSaving) return;
     setError(null);
     if (!title.trim()) {
-      setError('El título de la acción de mejora es obligatorio.');
+      setError('El título de la acción es obligatorio.');
       return;
     }
-    if (!desc1.trim()) {
-      setError('La descripción de la situación actual (Sección 1.0) es obligatoria.');
-      return;
-    }
-    if (!desc2.trim()) {
-      setError('La descripción de la situación propuesta (Sección 2.0) es obligatoria.');
+
+    const content = {
+      title: title.trim(),
+      process: selectedProcess,
+      site: selectedSite,
+      tags,
+      customData: format === 'mejora' ? actionToEdit?.customData ?? {} : { ...data },
+    };
+    const section1 = {
+      description: desc1.trim(),
+      relatedProcesses: [selectedProcess, ...otherProcesses.filter((p) => p !== selectedProcess)],
+      site: selectedSite,
+      keywords: tags,
+      ...(date1 && { date: longDate(date1) }),
+    };
+    const section2 = {
+      description: desc2.trim(),
+      expectedObjective: objective2.trim(),
+      scope: scope2.trim(),
+      expectedResult: result2.trim(),
+    };
+    const section3 = { benefitsSummaryText: benefitsSummary.trim(), items: benefitItems };
+
+    if (actionToEdit) {
+      onSaveAction({
+        ...actionToEdit,
+        ...content,
+        section1: { ...actionToEdit.section1, ...section1 },
+        section2: { ...actionToEdit.section2, ...section2 },
+        section3,
+        historyLogs: [
+          ...actionToEdit.historyLogs,
+          {
+            date: new Date().toISOString().slice(0, 16).replace('T', ' '),
+            userName: currentUser.name,
+            action: 'Edición del Formato',
+            details: `Contenido actualizado en ${actionToEdit.folio}.`,
+          },
+        ],
+      });
       return;
     }
 
@@ -171,14 +194,16 @@ export const ActionForm: React.FC<ActionFormProps> = ({
       setIsSaving(false);
     }
 
-    const newAction: ImprovementAction = {
+    const authorizer = format === 'mejora'
+      ? db.getUsers().find((u) => db.canBeAskedToSign(u, 'autorizacion') && !db.hasActiveRole(u, 'admin'))
+      : undefined;
+    onSaveAction({
+      ...content,
       id: `action-${folio.toLowerCase()}`,
       folio,
       actionType: selectedTypeMeta.id,
       actionTypeCode: selectedTypeMeta.code,
-      title: title.trim(),
-      process: selectedProcess,
-      status: sendToReview ? 'enviado_revision' : 'borrador',
+      status: 'borrador',
       createdAt: new Date().toISOString(),
       createdByUserId: currentUser.id,
       recordVersion: '1.0',
@@ -186,38 +211,23 @@ export const ActionForm: React.FC<ActionFormProps> = ({
       documentRevision: effectiveDocRevision,
       country: countryCode,
       area: areaCode,
-      site: selectedSite,
-      tags,
-      customData: {},
       sharedWith: [],
       signatureRequests: [],
       section1: {
-        date: date1,
-        description: desc1.trim(),
-        relatedProcesses: [selectedProcess],
-        area: areas.find(a => a.code === areaCode)?.name || 'Sistemas',
-        site: selectedSite,
+        date: longDate(today()),
+        ...section1,
+        area: areas.find((a) => a.code === areaCode)?.name || areaCode,
         proponentName: currentUser.name,
         proponentJobTitle: currentUser.jobTitle,
         attachments: [],
-        keywords: tags,
       },
-      section2: {
-        description: desc2.trim(),
-        expectedObjective: objective2.trim(),
-        scope: scope2.trim(),
-        expectedResult: result2.trim(),
-        attachments: [],
-      },
-      section3: {
-        benefitsSummaryText: benefitsSummary.trim() || 'Beneficios operativos, reducción de reprocesos y disminución progresiva del uso de papel.',
-        items: benefitItems,
-      },
+      section2: { ...section2, attachments: [] },
+      section3,
       section4: {
         decision: null,
         whyJustification: '',
-        authorizerName: 'JORGE LLERENA ARIAS',
-        authorizerJobTitle: 'Gerente General / Director de Operaciones',
+        authorizerName: authorizer?.name ?? '',
+        authorizerJobTitle: authorizer?.jobTitle ?? '',
         returnHistory: [],
       },
       section5: {
@@ -233,10 +243,7 @@ export const ActionForm: React.FC<ActionFormProps> = ({
           details: `${selectedTypeMeta.name} (${selectedTypeMeta.code}) creada con folio institucional ${folio} en formato ${effectiveDocCode} ${effectiveDocRevision}`,
         },
       ],
-    };
-
-    if (sendToReview) newAction.signatureRequests = db.buildReviewRequests(newAction, currentUser);
-    onSaveAction(newAction, sendToReview);
+    });
   };
 
   return (
@@ -254,7 +261,7 @@ export const ActionForm: React.FC<ActionFormProps> = ({
           <div>
             <h1 className="text-base font-bold text-slate-900 flex items-center gap-2 flex-wrap">
               <FilePlus2 className="w-5 h-5 text-orange-600" />
-              <span>Formulario de Creación · {selectedTypeMeta.name}</span>
+              <span>{actionToEdit ? `Editar ${actionToEdit.folio}` : `Nueva ${selectedTypeMeta.name}`}</span>
               <span className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded border ${getActionTypeBadgeClasses(selectedTypeMeta.badgeColor)}`}>
                 {selectedTypeMeta.code}
               </span>
@@ -267,14 +274,14 @@ export const ActionForm: React.FC<ActionFormProps> = ({
       </div>
 
       {/* SELECTOR DE TIPO DE ACCIÓN (MEJORA / PREVENTIVA / CORRECTIVA) */}
-      <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-xs space-y-3">
+      {!actionToEdit && <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-xs space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
               Tipo de Acción Institucional
             </h2>
             <p className="text-[11px] text-slate-500">
-              Seleccione el tipo de acción para asignar su prefijo de folio, código documental y plantilla correspondiente.
+              Seleccione el tipo de acción para asignar su folio y los campos de su formato.
             </p>
           </div>
           <span className="text-[11px] font-mono text-slate-500 bg-slate-50 px-2.5 py-1 rounded border border-slate-200">
@@ -312,23 +319,7 @@ export const ActionForm: React.FC<ActionFormProps> = ({
             );
           })}
         </div>
-
-        {!selectedTypeMeta.hasCustomTemplate && (
-          <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-[11px] text-blue-900 flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-            <div>
-              <strong>Plantilla base activa para {selectedTypeMeta.name}:</strong> Este registro ya utiliza el prefijo de folio independiente <strong className="font-mono">{selectedTypeMeta.code}</strong> y código documental <strong className="font-mono">{effectiveDocCode}</strong>. Cuando se cargue el formato específico de {selectedTypeMeta.name}, sus campos dedicados se integrarán sobre este tipo.
-            </div>
-          </div>
-        )}
-      </div>
-
-      {error && (
-        <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
+      </div>}
 
       {/* METADATOS Y ENCABEZADO */}
       <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-xs space-y-4">
@@ -346,12 +337,12 @@ export const ActionForm: React.FC<ActionFormProps> = ({
             required
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Ej. Implementación de Herramienta Web para Calificación de Proveedores..."
+            placeholder="Nombre corto para identificar la acción"
             className="w-full text-xs px-3 py-2 border border-slate-300 rounded-lg font-medium focus:outline-hidden focus:ring-2 focus:ring-orange-500"
           />
         </div>
 
-        <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs">
+        {!actionToEdit && <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs">
           <div>
             <span className="text-slate-500 font-medium">Próximo folio a asignar ({selectedTypeMeta.name} · área </span>
             <strong className="font-mono text-slate-800">{selectedArea}</strong>
@@ -360,7 +351,7 @@ export const ActionForm: React.FC<ActionFormProps> = ({
           <span className="font-mono font-extrabold text-sm text-orange-700 bg-white px-2.5 py-1 rounded border border-orange-200 tabular-nums">
             {db.previewNextFolio(selectedCountry, selectedArea, selectedTypeMeta.id)}
           </span>
-        </div>
+        </div>}
 
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
           <div>
@@ -370,6 +361,7 @@ export const ActionForm: React.FC<ActionFormProps> = ({
             <input
               type="text"
               maxLength={4}
+              disabled={Boolean(actionToEdit)}
               value={selectedCountry}
               onChange={(e) => setSelectedCountry(e.target.value.toUpperCase())}
               placeholder="ECU"
@@ -383,6 +375,7 @@ export const ActionForm: React.FC<ActionFormProps> = ({
             </label>
             <select
               value={selectedArea}
+              disabled={Boolean(actionToEdit)}
               onChange={(e) => setSelectedArea(e.target.value)}
               className="w-full text-xs px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-hidden focus:ring-2 focus:ring-orange-500"
             >
@@ -423,6 +416,25 @@ export const ActionForm: React.FC<ActionFormProps> = ({
           </div>
         </div>
 
+        {/* El formato dice PROCESO(S): puede abarcar más de uno */}
+        <details className="text-xs" open={otherProcesses.length > 0}>
+          <summary className="font-semibold text-slate-700 cursor-pointer">Otros procesos involucrados</summary>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-2">
+            {processes.filter((p) => p.name !== selectedProcess).map((p) => (
+              <label key={p.id} className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={otherProcesses.includes(p.name)}
+                  onChange={(e) => setOtherProcesses(e.target.checked
+                    ? [...otherProcesses, p.name]
+                    : otherProcesses.filter((name) => name !== p.name))}
+                />
+                <span>{p.name}</span>
+              </label>
+            ))}
+          </div>
+        </details>
+
         {/* Tags */}
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -456,41 +468,97 @@ export const ActionForm: React.FC<ActionFormProps> = ({
         </div>
       </div>
 
-      {/* 1.0 DESCRIPCION DE LA SITUACIÓN ACTUAL */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
-        <div className="bg-[#FEF08A] px-4 py-2.5 border-b border-slate-300 flex items-center justify-between">
-          <h2 className="text-xs font-black text-slate-900 uppercase">
-            1.0.- DESCRIPCION DE LA SITUACIÓN ACTUAL
-          </h2>
-          <span className="text-xs font-mono font-bold text-slate-800">
-            FECHA: {date1}
-          </span>
-        </div>
-
-        <div className="p-5 space-y-4">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              Descripción del Problema o Situación Actual: *
-            </label>
-            <textarea
-              rows={4}
-              required
-              value={desc1}
-              onChange={(e) => setDesc1(e.target.value)}
-              placeholder="Describa cómo se ejecuta actualmente el proceso, canales manuales dispersos, problemas de trazabilidad o reprocesos..."
-              className="w-full text-xs p-3 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-orange-500 leading-relaxed"
-            />
+      {format === 'preventiva' && (
+        <FormatSection title="Fila de la bitácora de acciones preventivas">
+          <Field label="Causa potencial o motivo de la acción" required rows={4} value={desc1} onChange={setDesc1} />
+          <Field label="Acción a tomar" required rows={4} value={desc2} onChange={setDesc2} />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <Field label="Responsable" required list="personas" value={data.responsable ?? ''} onChange={setField('responsable')} />
+            <Field label="Fecha de inicio" required type="date" value={data.fechaInicio ?? ''} onChange={setField('fechaInicio')} />
+            <Field label="Fecha compromiso" required type="date" value={data.fechaCompromiso ?? ''} onChange={setField('fechaCompromiso')} />
           </div>
+          <p className="text-xs text-slate-500">
+            El avance, la fecha de cierre y la evaluación de eficacia se completan durante el seguimiento.
+          </p>
+        </FormatSection>
+      )}
 
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs flex items-center justify-between">
-            <div>
-              <span className="text-slate-500">Proponente / Creador:</span>
-              <span className="font-bold text-slate-900 uppercase ml-2">{currentUser.name}</span>
+      {format === 'correctiva' && (
+        <>
+          <FormatSection title="Descripción del problema, problema potencial o no conformidad">
+            <Field label="Motivo de la acción" required value={data.motivo ?? ''} onChange={setField('motivo')} />
+            <Field label="Descripción" required rows={5} value={desc1} onChange={setDesc1} />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <Field
+            label={actionToEdit ? `Fecha (registrada: ${actionToEdit.section1.date})` : 'Fecha'}
+            type="date" value={date1} onChange={setDate1}
+          />
+              <Field label="Detectó / Auditor" required list="personas" value={data.detectadoPor ?? ''} onChange={setField('detectadoPor')} />
+              <SelectField
+                label="Auditado / Responsable del área" required value={data.auditadoUserId ?? ''}
+                onChange={(id) => setData((d) => ({ ...d, auditadoUserId: id, auditado: signers.find((u) => u.id === id)?.name ?? '' }))}
+              >
+                <option value="">Otra persona (sin firma en el sistema)</option>
+                {signers.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </SelectField>
             </div>
-            <span className="text-slate-500">{currentUser.jobTitle}</span>
-          </div>
+            {!data.auditadoUserId && (
+              <Field label="Nombre del auditado o responsable" required value={data.auditado ?? ''} onChange={setField('auditado')} />
+            )}
+          </FormatSection>
+
+          <FormatSection title="Corrección inmediata">
+            <Field label="Corrección aplicada" required rows={3} value={data.correccionInmediata ?? ''} onChange={setField('correccionInmediata')} />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <Field label="Fecha" required type="date" value={data.fechaCorreccion ?? ''} onChange={setField('fechaCorreccion')} />
+            </div>
+            <YesNoField
+              label="¿Requiere una acción correctiva?"
+              value={data.requiereAccion ? data.requiereAccion === 'SI' : null}
+              onChange={(yes) => setField('requiereAccion')(yes ? 'SI' : 'NO')}
+            />
+            {data.requiereAccion === 'NO' && (
+              <p className="text-xs text-slate-600">Se dará seguimiento a la implementación de la corrección.</p>
+            )}
+            <Field
+              label="Justificación" required={data.requiereAccion === 'NO'} rows={2}
+              value={data.justificacion ?? ''} onChange={setField('justificacion')}
+            />
+          </FormatSection>
+
+          {data.requiereAccion !== 'NO' && (
+            <FormatSection title="Causa raíz del problema">
+              <Field
+                label="Todas las causas raíces encontradas" required rows={5}
+                value={data.causaRaiz ?? ''} onChange={setField('causaRaiz')}
+              />
+              <Field
+                label="Resultado del análisis: nombre o enlace del documento"
+                value={data.causaRaizAnexo ?? ''} onChange={setField('causaRaizAnexo')}
+              />
+            </FormatSection>
+          )}
+        </>
+      )}
+
+      <datalist id="personas">
+        {signers.map((u) => <option key={u.id} value={u.name} />)}
+      </datalist>
+
+      {format === 'mejora' && <>
+      {/* 1.0 DESCRIPCION DE LA SITUACIÓN ACTUAL */}
+      <FormatSection title="1.0.- Descripción de la situación actual">
+        <Field label="Descripción" required rows={4} value={desc1} onChange={setDesc1} />
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <Field
+            label={actionToEdit ? `Fecha (registrada: ${actionToEdit.section1.date})` : 'Fecha'}
+            type="date" value={date1} onChange={setDate1}
+          />
         </div>
-      </div>
+        <p className="text-xs text-slate-500">
+          Propone acción: <strong className="text-slate-900 uppercase">{actionToEdit?.section1.proponentName ?? currentUser.name}</strong>
+        </p>
+      </FormatSection>
 
       {/* 2.0 SITUACIÓN PROPUESTA O DESEADA */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
@@ -510,7 +578,7 @@ export const ActionForm: React.FC<ActionFormProps> = ({
               required
               value={desc2}
               onChange={(e) => setDesc2(e.target.value)}
-              placeholder="Implementar herramienta web que permita crear grupos de documentación requeridos, definir plazos de entrega, habilitar interfaz para carga de archivos..."
+              placeholder="Describa cómo debe quedar el proceso"
               className="w-full text-xs p-3 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-orange-500 leading-relaxed"
             />
           </div>
@@ -567,13 +635,13 @@ export const ActionForm: React.FC<ActionFormProps> = ({
         <div className="p-5 space-y-4">
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
-              Resumen de Beneficios (Texto de Formato Oficial):
+              Beneficios a obtener: *
             </label>
             <textarea
               rows={3}
               value={benefitsSummary}
               onChange={(e) => setBenefitsSummary(e.target.value)}
-              placeholder="Centralización de la documentación, mayor trazabilidad, control de plazos de entrega, reducción de reprocesos, disminución progresiva del uso de papel..."
+              placeholder="Beneficios que se esperan obtener"
               className="w-full text-xs p-3 border border-slate-300 rounded-lg leading-relaxed"
             />
           </div>
@@ -581,7 +649,7 @@ export const ActionForm: React.FC<ActionFormProps> = ({
           {/* Structured benefits list */}
           <div className="space-y-2 pt-2 border-t border-slate-100">
             <div className="text-xs font-bold text-slate-800">
-              Desglose de Beneficios Medibles ({benefitItems.length}):
+              Beneficios medibles, opcional ({benefitItems.length}):
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
@@ -653,9 +721,17 @@ export const ActionForm: React.FC<ActionFormProps> = ({
           </div>
         </div>
       </div>
+      </>}
 
-      {/* Bottom submit strip */}
-      <div className="p-4 bg-white border border-slate-200 rounded-xl shadow-xs flex items-center justify-end gap-2">
+      {error && (
+        <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      <div className="p-4 bg-white border border-slate-200 rounded-xl shadow-xs flex flex-wrap items-center justify-end gap-2">
+        <p className="text-xs text-slate-500 mr-auto">Después de guardar podrá firmar y enviar a revisión.</p>
         <button
           onClick={onCancel}
           className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 bg-white border border-slate-300 rounded-lg cursor-pointer"
@@ -663,17 +739,12 @@ export const ActionForm: React.FC<ActionFormProps> = ({
           Cancelar
         </button>
         <button
-          onClick={() => handleSubmit(false)}
-          className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+          onClick={handleSubmit}
+          disabled={isSaving}
+          className="px-5 py-2 text-xs font-bold text-white bg-[#F25C05] hover:bg-[#D94E04] disabled:opacity-50 rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer"
         >
-          Guardar como Borrador
-        </button>
-        <button
-          onClick={() => handleSubmit(true)}
-          className="px-5 py-2 text-xs font-bold text-white bg-[#F25C05] hover:bg-[#D94E04] rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer"
-        >
-          <Send className="w-3.5 h-3.5" />
-          <span>Guardar y Enviar a Revisión</span>
+          <Save className="w-3.5 h-3.5" />
+          <span>{actionToEdit ? 'Guardar cambios' : 'Guardar'}</span>
         </button>
       </div>
 

@@ -382,7 +382,10 @@ test('flujo completo: cada paso solo lo hace quien corresponde', async () => {
   assert.equal(changed.section1.description, 'Texto nuevo');
   assert.equal(changed.recordVersion, '2.0');
 
-  // Implementación: solo con el permiso, y el cierre exige el 100%.
+  // Implementación: solo con el permiso, y el cierre exige actividades al 100%.
+  assert.deepEqual(changed.section5.activities, []);
+  assert.equal((await sign('admin', id, 'implementacion_cierre')).status, 403);
+  assert.equal((await edit('admin', id, (a) => { a.section5.activities.push(activity('act-1')); })).status, 200);
   const finish = (a: ImprovementAction) => { a.section5.activities.forEach((t) => { t.progressPercentage = 100; }); };
   assert.equal((await edit('luisa', id, finish)).status, 403);
   assert.equal((await sign('admin', id, 'implementacion_cierre')).status, 403);
@@ -399,6 +402,129 @@ test('flujo completo: cada paso solo lo hace quien corresponde', async () => {
   })).status, 200);
   assert.equal((await sign('admin', id, 'evaluacion_efectividad')).body.action.status, 'no_efectiva');
   assert.equal((await read(id)).action.historyLogs.filter((h) => h.action.startsWith('Firma')).length, 4);
+});
+
+const activity = (id: string): any => ({
+  id, consecutiveNumber: 1, activity: 'Actividad', description: '', responsible: 'Sistemas', plannedStartDate: '2026-01-05',
+  plannedEndDate: '2026-01-20', progressPercentage: 0, status: 'pendiente', priority: 'Media', attachments: [], comments: [],
+});
+/** Crea un borrador de `type` como Luisa, con solo el título. */
+const createBlank = async (type: string, docs: object = {}) => {
+  const { folio } = (await callAs('luisa', 'POST', '/folios', { country: 'ECU', area: 'CO', actionTypeId: type })).body;
+  const base = plain(initialDataset().actions.find((a) => a.folio === 'ECU-SI-AM-26-005')!);
+  const action = {
+    ...base, id: `action-${folio}`, folio, area: 'CO', country: 'ECU', actionType: type, status: 'borrador', customData: {},
+    signatureRequests: [], sharedWith: [], section2: { ...base.section2, description: '' }, ...docs,
+  };
+  const send = (body: object) => callAs('luisa', 'PUT', `/actions/${action.id}`, { action: body, baseVersion: null, summary: 'nueva' });
+  assert.equal((await send({ ...action, status: 'enviado_revision' })).status, 400);
+  assert.equal((await send(action)).status, 200);
+  return action.id;
+};
+const submit = (a: ImprovementAction) => {
+  a.status = 'enviado_revision';
+  if (!a.signatureRequests!.some((r) => r.stage === 'revision')) {
+    a.signatureRequests!.push({ id: 'req-ana', stage: 'revision', userId: 'user-ana' } as any);
+  }
+};
+const startWork = (a: ImprovementAction) => { a.status = 'en_implementacion'; };
+const complete = (a: ImprovementAction) => { a.section5.activities.forEach((t) => { t.progressPercentage = 100; }); };
+
+test('correctiva FR-GC-07: campos, firma del auditado, seguimientos y cierre sin autorización', async () => {
+  const id = await createBlank('correctiva');
+  assert.equal((await edit('luisa', id, (a) => { a.customData = { motivo: { x: 1 } }; })).status, 400);
+  assert.equal((await edit('luisa', id, (a) => { a.customData = { auditadoUserId: 'user-nadie' }; })).status, 400);
+  await sign('luisa', id, 'propuesta');
+  const incomplete = await edit('luisa', id, submit);
+  assert.equal(incomplete.status, 400);
+  assert.match(incomplete.body.error ?? JSON.stringify(incomplete.body), /Motivo de la acción/);
+  const data = {
+    motivo: 'Auditoría interna', detectadoPor: 'Auditor externo', auditado: 'Nombre falso', auditadoUserId: 'user-carlos',
+    correccionInmediata: 'Se separó el lote', fechaCorreccion: '2026-02-03', requiereAccion: 'SI',
+  };
+  assert.equal((await edit('luisa', id, (a) => { a.customData = data; })).status, 200);
+  await sign('luisa', id, 'propuesta');
+  assert.equal((await edit('luisa', id, submit)).status, 400); // falta la causa raíz
+  assert.equal((await edit('luisa', id, (a) => { a.customData!.causaRaiz = 'Sin lista de control'; })).status, 200);
+  await sign('luisa', id, 'propuesta');
+  assert.equal((await sign('carlos', id, 'auditado')).status, 403); // aún no se envía
+  assert.equal((await edit('luisa', id, submit)).status, 200);
+  const sent = (await read(id)).action;
+  assert.equal(sent.customData!.auditado, 'CARLOS ANDRÉS MENDOZA REYES');
+  assert.ok(sent.signatureRequests!.some((r) => r.stage === 'auditado' && r.userId === 'user-carlos'));
+
+  // Devuelta: se corrige, se firma otra vez y se reenvía.
+  assert.equal((await edit('ana', id, (a) => {
+    a.status = 'en_correccion';
+    a.section4.returnHistory.push({ date: '', returnedBy: '', reason: 'Precisar' });
+  })).status, 200);
+  assert.equal((await edit('luisa', id, (a) => { a.section1.description = 'Más preciso'; })).status, 200);
+  assert.equal((await edit('luisa', id, submit)).status, 403);
+  await sign('luisa', id, 'propuesta');
+  assert.equal((await edit('luisa', id, submit)).status, 200);
+
+  assert.equal((await sign('luisa', id, 'auditado')).status, 403);
+  assert.equal((await sign('carlos', id, 'auditado')).body.action.auditeeSignature.userId, 'user-carlos');
+  assert.equal((await edit('ana', id, (a) => { a.status = 'pendiente_autorizacion'; })).status, 403);
+  assert.equal((await edit('ana', id, startWork)).status, 200);
+
+  // Seguimientos: en orden, una vez, con todos sus datos.
+  const followUp = { description: 'Revisado en sitio', evidence: 'acta.pdf', complies: false };
+  assert.equal((await sign('admin', id, 'seguimiento_2', { followUp })).status, 403);
+  assert.equal((await sign('admin', id, 'seguimiento_1', { followUp: { description: 'x' } })).status, 400);
+  assert.equal((await sign('carlos', id, 'seguimiento_1', { followUp })).status, 403);
+  assert.equal((await edit('admin', id, (a) => { a.section5.activities.push(activity('act-2')); })).status, 200);
+  assert.equal((await edit('admin', id, complete)).status, 200);
+  assert.equal((await sign('admin', id, 'implementacion_cierre')).status, 200);
+  const evaluate = (extra: object) => edit('admin', id, (a) => {
+    a.status = 'en_evaluacion';
+    a.section6 = { ...initialDataset().actions[0].section6!, verifierSignature: undefined, result: 'Efectiva', ...extra };
+  });
+  assert.equal((await evaluate({ nonConformityClosed: true })).status, 403); // falta un seguimiento
+  assert.equal((await sign('admin', id, 'seguimiento_1', { followUp })).status, 200);
+  assert.equal((await sign('admin', id, 'seguimiento_1', { followUp })).status, 403);
+  assert.equal((await sign('admin', id, 'seguimiento_2', { followUp: { ...followUp, complies: true } })).status, 200);
+  assert.equal((await evaluate({})).status, 400); // falta "No conformidad cerrada"
+  assert.equal((await evaluate({ nonConformityClosed: true })).status, 200);
+  assert.equal((await sign('admin', id, 'evaluacion_efectividad')).body.action.status, 'cerrada');
+  const { action } = await read(id);
+  assert.deepEqual(action.followUps!.map((f) => [f.position, f.complies, f.evidence, f.signature!.userId]),
+    [[1, false, 'acta.pdf', 'user-admin'], [2, true, 'acta.pdf', 'user-admin']]);
+  assert.equal(action.section6!.nonConformityClosed, true);
+  assert.equal(action.section4.decision, null);
+});
+
+test('correctiva que no requiere acción: exige justificarlo y se cierra sin actividades', async () => {
+  const id = await createBlank('correctiva');
+  const data = {
+    motivo: 'Queja', detectadoPor: 'Luisa', auditado: 'Proveedor', correccionInmediata: 'Cambio', fechaCorreccion: '2026-02-03',
+    requiereAccion: 'NO',
+  };
+  await edit('luisa', id, (a) => { a.customData = data; });
+  await sign('luisa', id, 'propuesta');
+  assert.equal((await edit('luisa', id, submit)).status, 400);
+  await edit('luisa', id, (a) => { a.customData!.justificacion = 'Caso aislado'; });
+  await sign('luisa', id, 'propuesta');
+  assert.equal((await edit('luisa', id, submit)).status, 200);
+  assert.equal((await edit('ana', id, startWork)).status, 200);
+  assert.equal((await sign('admin', id, 'implementacion_cierre')).status, 200);
+});
+
+test('preventiva FR-GC-25: la fila de la bitácora inicia el seguimiento', async () => {
+  const id = await createBlank('preventiva');
+  await sign('luisa', id, 'propuesta');
+  assert.equal((await edit('luisa', id, submit)).status, 400);
+  await edit('luisa', id, (a) => {
+    a.section2.description = 'Capacitar al equipo';
+    a.customData = { responsable: 'CARLOS ANDRÉS MENDOZA REYES', fechaInicio: '2026-03-01', fechaCompromiso: '2026-03-31' };
+  });
+  await sign('luisa', id, 'propuesta');
+  assert.equal((await edit('luisa', id, submit)).status, 200);
+  assert.equal((await edit('ana', id, startWork)).status, 200);
+  const [task] = (await read(id)).action.section5.activities;
+  assert.deepEqual([task.activity, task.responsible, task.plannedStartDate, task.plannedEndDate],
+    ['Capacitar al equipo', 'CARLOS ANDRÉS MENDOZA REYES', '2026-03-01', '2026-03-31']);
+  assert.equal((await edit('carlos', id, complete)).status, 200); // el responsable ya tiene acceso
 });
 
 test('editar una propuesta firmada obliga a firmarla de nuevo', async () => {
@@ -536,4 +662,19 @@ test('migrar una base de la versión anterior elimina los PIN legibles', async (
   await migrate();
   const [columns] = await pool.query<any[]>("SHOW COLUMNS FROM users LIKE 'pin'");
   assert.equal(columns.length, 0);
+});
+
+test('migrar cambia los códigos provisionales y agrega la columna, sin perder datos ni pisar otros códigos', async () => {
+  const id = await seedAction('correctiva-previa', (a) => Object.assign(a, { actionType: 'correctiva', documentCode: 'FR-GC-28' }));
+  await pool.query('ALTER TABLE action_evaluations DROP COLUMN non_conformity_closed');
+  await pool.query("UPDATE action_types SET document_code = 'FR-GC-28', has_custom_template = FALSE WHERE id = 'correctiva'");
+  await pool.query("UPDATE action_types SET document_code = 'FR-XX-01', has_custom_template = FALSE WHERE id = 'preventiva'");
+  await migrate();
+  await migrate();
+  const { actionTypes } = await state();
+  assert.equal(actionTypes.find((t) => t.id === 'correctiva')!.documentCode, 'FR-GC-07');
+  assert.equal(actionTypes.find((t) => t.id === 'preventiva')!.documentCode, 'FR-XX-01');
+  const { action } = await read(id);
+  assert.deepEqual([action.documentCode, action.documentRevision], ['FR-GC-07', 'REV. 04']);
+  assert.equal(action.section2.description, initialDataset().actions.find((a) => a.folio === 'ECU-SI-AM-26-005')!.section2.description);
 });

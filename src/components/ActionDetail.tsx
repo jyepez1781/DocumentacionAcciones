@@ -7,8 +7,15 @@ import {
   ElectronicSignature,
   ChangeRequest
 } from '../types';
-import { db } from '../services/db';
+import { SignatureRequestBody, db } from '../services/db';
 import { getActionTypeBadgeClasses } from '../services/actionTypeUtils';
+import {
+  applyChangedSection, formatData, formatOf, isContentLocked, isCorrectionOnly, missingForReview, requiresAuthorization, statusAfterReview,
+} from '../services/actionFormats';
+import { ActionForm } from './ActionForm';
+import { EvaluationForm } from './EvaluationForm';
+import { CorrectiveSections, PreventiveSections } from './FormatSections';
+import { Field, YesNoField } from './FormFields';
 import { SignatureStamp } from './SignatureStamp';
 import { SignatureModal } from './SignatureModal';
 import { ChangeRequestModal } from './ChangeRequestModal';
@@ -67,6 +74,12 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
   const [signStageTitle, setSignStageTitle] = useState('');
   const [signDecisionText, setSignDecisionText] = useState<ElectronicSignature['decision']>('Propuesta');
   const [signSummaryText, setSignSummaryText] = useState('');
+  const [signFollowUp, setSignFollowUp] = useState<SignatureRequestBody['followUp']>();
+
+  // Edición del borrador y decisión de autorización
+  const [isEditing, setIsEditing] = useState(false);
+  const [authorizes, setAuthorizes] = useState<boolean | null>(null);
+  const [authorizationReason, setAuthorizationReason] = useState('');
 
   const [isChangeReqModalOpen, setIsChangeReqModalOpen] = useState(false);
   const [isActivityModalOpen, setIsActivityModalOpen] = useState(false);
@@ -106,13 +119,22 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
   const isReadOnlyMode = isObserverReadOnly || currentUser.isActive === false || !hasAnyMutatingPerm;
 
   // Check section lock status
-  const isSection1To4Locked = action.section4.decision === 'SI' || !!action.section4.signature;
+  const format = formatOf(action);
+  const isSection1To4Locked = isContentLocked(action);
+  const isDraft = action.status === 'borrador' || action.status === 'en_correccion';
+  const canEditContent = isDraft && db.canEditSection1To4(action, currentUser).allowed;
+  const missingFields = isDraft ? missingForReview(action) : [];
+  const lastReturn = action.section4.returnHistory.at(-1);
   const isEntireFormLocked = action.status === 'cerrada' || action.status === 'cancelada' || isReadOnlyMode;
 
   // --- WORKFLOW HANDLERS ---
   const handleSendToReview = () => {
     if (!action.section1.signature) {
-      alert('Debe firmar electrónicamente la propuesta en la Sección 1.0 antes de enviarla a revisión.');
+      alert('Firme el formato antes de enviarlo a revisión.');
+      return;
+    }
+    if (missingFields.length > 0) {
+      alert(`Falta completar: ${missingFields.join(', ')}.`);
       return;
     }
     const existingReqs = action.signatureRequests || [];
@@ -133,13 +155,26 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
       ],
     };
     onUpdateAction(updated, `Acción ${action.folio} enviada a revisión.`);
-    for (const rev of newReviewerReqs) {
+    // Al reenviar, los revisores ya tienen su solicitud pendiente: también se les avisa.
+    const reviewerIds = updated.signatureRequests!
+      .filter((r) => r.stage === 'revision' && r.status === 'pendiente').map((r) => r.userId);
+    for (const userId of new Set(reviewerIds)) {
       db.addNotification({
-        userId: rev.userId,
+        userId,
         title: `Revisión Solicitada · ${action.folio}`,
         message: `La acción ${action.folio} ha sido enviada a revisión de calidad.`,
         actionFolio: action.folio,
         type: 'info',
+      });
+    }
+    const auditeeId = formatData(action).auditadoUserId;
+    if (format === 'correctiva' && auditeeId && !action.auditeeSignature) {
+      db.addNotification({
+        userId: auditeeId,
+        title: `Firma Solicitada · ${action.folio}`,
+        message: `La acción correctiva ${action.folio} lo registra como Auditado / Responsable del área y requiere su firma.`,
+        actionFolio: action.folio,
+        type: 'warning',
       });
     }
   };
@@ -151,7 +186,10 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
         : r
     );
     const activeAuthorizers = db.getUsers().filter((u) => db.canBeAskedToSign(u, 'autorizacion') && !db.hasActiveRole(u, 'admin'));
-    const targetAuth = activeAuthorizers.find((u) => u.name.toUpperCase().includes(action.section4.authorizerName.toUpperCase().split(' ')[0])) || activeAuthorizers[0];
+    const needsAuthorization = requiresAuthorization(action);
+    const targetAuth = needsAuthorization
+      ? activeAuthorizers.find((u) => u.name.toUpperCase().includes(action.section4.authorizerName.toUpperCase().split(' ')[0])) || activeAuthorizers[0]
+      : undefined;
     const newAuthReqs =
       targetAuth && !existingReqs.some((r) => r.userId === targetAuth.id && r.stage === 'autorizacion' && r.status === 'pendiente')
         ? [
@@ -173,7 +211,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
 
     const updated: ImprovementAction = {
       ...action,
-      status: 'pendiente_autorizacion',
+      status: statusAfterReview(action),
       signatureRequests: [...existingReqs, ...newAuthReqs],
       section2: {
         ...action.section2,
@@ -185,11 +223,11 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
           date: new Date().toISOString().slice(0, 16).replace('T', ' '),
           userName: currentUser.name,
           action: 'Revisión Aprobada',
-          details: 'Revisión técnica favorable. Pasa a bandeja de autorización directiva.',
+          details: `Revisión técnica favorable. Pasa a ${needsAuthorization ? 'bandeja de autorización directiva' : 'implementación'}.`,
         },
       ],
     };
-    onUpdateAction(updated, `Acción ${action.folio} revisada y aprobada para autorización.`);
+    onUpdateAction(updated, `Acción ${action.folio} revisada y aprobada.`);
     if (targetAuth) {
       db.addNotification({
         userId: targetAuth.id,
@@ -240,7 +278,8 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
     stage: ElectronicSignature['stage'],
     title: string,
     decision: ElectronicSignature['decision'],
-    summary: string
+    summary: string,
+    followUp?: SignatureRequestBody['followUp']
   ) => {
     const check = db.canSignStage(action, stage, currentUser);
     if (!check.allowed) {
@@ -251,6 +290,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
     setSignStageTitle(title);
     setSignDecisionText(decision);
     setSignSummaryText(summary);
+    setSignFollowUp(followUp);
     setIsSignModalOpen(true);
   };
 
@@ -344,14 +384,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
       ],
     };
 
-    // Apply value if it matches section
-    if (req.affectedSection.startsWith('1.0')) {
-      updated.section1.description = req.proposedValue;
-    } else if (req.affectedSection.startsWith('2.0')) {
-      updated.section2.description = req.proposedValue;
-    } else if (req.affectedSection.startsWith('3.0')) {
-      updated.section3.benefitsSummaryText = req.proposedValue;
-    }
+    applyChangedSection(updated, req.affectedSection, req.proposedValue);
 
     onUpdateAction(updated, `Cambio formal aprobado para ${action.folio}. Nueva versión v${newVer}.`);
   };
@@ -388,6 +421,8 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
         generalProgress: 0,
       },
       section6: undefined,
+      auditeeSignature: undefined,
+      followUps: undefined,
       sharedWith: [],
       signatureRequests: [],
       changeRequests: [],
@@ -404,6 +439,20 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
     db.saveAction(complementary, `Acción complementaria ${nextFolio} creada`);
     alert(`Se ha creado con éxito la acción complementaria vinculada con folio: ${nextFolio}`);
   };
+
+  if (isEditing && canEditContent) {
+    return (
+      <ActionForm
+        currentUser={currentUser}
+        actionToEdit={action}
+        onCancel={() => setIsEditing(false)}
+        onSaveAction={(updated) => {
+          onUpdateAction(updated, `Contenido de ${action.folio} actualizado.`);
+          setIsEditing(false);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6 animate-in fade-in duration-150">
@@ -467,7 +516,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
               className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Formato Oficial {action.documentCode || actionTypeMeta.documentCode}</span>
+              <span>{format === 'preventiva' ? 'Bitácora' : 'Formato Oficial'} {action.documentCode || actionTypeMeta.documentCode}</span>
             </button>
           )}
         </div>
@@ -538,21 +587,46 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
       )}
 
       {/* Workflow Action Banners based on current state & role */}
-      {action.status === 'borrador' && !isReadOnlyMode && canSendReview && (
-        <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 text-xs text-amber-900">
+      {isDraft && !isReadOnlyMode && (canEditContent || canSendReview) && (
+        <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-2.5 text-xs text-amber-900 min-w-0 flex-1">
             <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
-            <div>
-              <strong>Estado actual: Borrador.</strong> Complete las secciones 1.0 a 3.0, firme la propuesta y envíela a revisión de calidad.
+            <div className="space-y-1">
+              {action.status === 'en_correccion' && lastReturn ? (
+                <div><strong>Devuelta para corrección por {lastReturn.returnedBy}:</strong> {lastReturn.reason}</div>
+              ) : (
+                <div><strong>Borrador.</strong></div>
+              )}
+              <div>
+                {missingFields.length > 0
+                  ? `Falta completar: ${missingFields.join(', ')}.`
+                  : action.section1.signature
+                  ? 'Formato completo y firmado. Ya puede enviarlo a revisión.'
+                  : 'Formato completo. Fírmelo para poder enviarlo a revisión.'}
+              </div>
             </div>
           </div>
-          <button
-            onClick={handleSendToReview}
-            className="px-4 py-2 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>Enviar a Revisión</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {canEditContent && (
+              <button
+                onClick={() => setIsEditing(true)}
+                className="px-4 py-2 text-xs font-bold text-amber-900 bg-white hover:bg-amber-100 border border-amber-300 rounded-lg flex items-center gap-1.5 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Editar</span>
+              </button>
+            )}
+            {canSendReview && (
+              <button
+                onClick={handleSendToReview}
+                disabled={!action.section1.signature || missingFields.length > 0}
+                className="px-4 py-2 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{action.status === 'en_correccion' ? 'Reenviar a Revisión' : 'Enviar a Revisión'}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -561,7 +635,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
           <div className="flex items-center gap-2.5 text-xs text-blue-900">
             <CheckCircle className="w-5 h-5 text-blue-600 shrink-0" />
             <div>
-              <strong>En Revisión de Calidad.</strong> El revisor puede observar y devolver la acción para corrección, o aprobar el envío a la Dirección.
+              <strong>En Revisión de Calidad.</strong> El revisor puede observar y devolver la acción para corrección, o aprobarla para que pase a {requiresAuthorization(action) ? 'autorización' : 'implementación'}.
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -575,31 +649,28 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
               onClick={handleReviewerApprove}
               className="px-4 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs transition-colors cursor-pointer"
             >
-              Aprobar y Enviar a Autorización
+              {requiresAuthorization(action) ? 'Aprobar y Enviar a Autorización' : 'Aprobar e Iniciar Implementación'}
             </button>
           </div>
         </div>
       )}
 
       {action.status === 'pendiente_autorizacion' && !isReadOnlyMode && canAuthorize && (
-        <div className="p-4 bg-purple-50 border border-purple-200 rounded-xl flex flex-wrap items-center justify-between gap-4">
+        <div className="p-4 bg-purple-50 border border-purple-200 rounded-xl space-y-3">
           <div className="flex items-center gap-2.5 text-xs text-purple-900">
             <ShieldCheck className="w-5 h-5 text-purple-600 shrink-0" />
-            <div>
-              <strong>Pendiente de Autorización Directiva.</strong> Registre la decisión (Sí o No), la justificación obligatoria en Sección 4.0 y selle con firma electrónica.
-            </div>
+            <strong>Pendiente de su autorización.</strong>
           </div>
+          <YesNoField label="¿Autoriza la acción?" value={authorizes} onChange={setAuthorizes} />
+          <Field label="¿Por qué?" required rows={2} value={authorizationReason} onChange={setAuthorizationReason} />
           <button
-            onClick={() => {
-              const why = prompt('Ingrese la justificación de la autorización (¿Por qué?):', action.section4.whyJustification || 'Se autoriza la acción de mejora para fortalecer el control y trazabilidad documental.');
-              if (why) {
-                triggerSignature('autorizacion', 'Autorización de Acción de Mejora', 'Autorizado', why);
-              }
-            }}
-            className="px-4 py-2 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+            onClick={() => triggerSignature(
+              'autorizacion', `Autorización de ${actionTypeMeta.name}`, authorizes ? 'Autorizado' : 'Rechazado', authorizationReason.trim())}
+            disabled={authorizes === null || !authorizationReason.trim()}
+            className="px-4 py-2 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Emitir Autorización (SI)</span>
+            <span>Firmar decisión</span>
           </button>
         </div>
       )}
@@ -642,7 +713,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          Formulario Oficial (Secciones 1.0 a 6.0)
+          Formato {action.documentCode}
         </button>
         <button
           onClick={() => setActiveTab('actividades')}
@@ -697,11 +768,19 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
             {isSection1To4Locked && (
               <div className="flex items-center gap-1.5 text-slate-500">
                 <Lock className="w-3.5 h-3.5 text-slate-400" />
-                <span>Secciones 1.0 a 4.0 bloqueadas por firma de autorización</span>
+                <span>Contenido bloqueado: los cambios requieren una solicitud</span>
               </div>
             )}
           </div>
 
+          {format === 'preventiva' && (
+            <PreventiveSections action={action} currentUser={currentUser} isReadOnly={isReadOnlyMode} onSign={triggerSignature} />
+          )}
+          {format === 'correctiva' && (
+            <CorrectiveSections action={action} currentUser={currentUser} isReadOnly={isReadOnlyMode} onSign={triggerSignature} />
+          )}
+
+          {format === 'mejora' && <>
           {/* 1.0 DESCRIPCION DE LA SITUACIÓN ACTUAL */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
             <div className="bg-[#FEF08A] px-4 py-2.5 border-b border-slate-300 flex items-center justify-between">
@@ -862,15 +941,20 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
             </div>
           </div>
 
+          </>}
+
           {/* 6.0 EVALUACIÓN DE LA EFECTIVIDAD */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
             <div className="bg-[#FEF08A] px-4 py-2.5 border-b border-slate-300 flex items-center justify-between">
               <h2 className="text-xs font-black text-slate-900 uppercase">
-                6.0.- EVALUACIÓN DE LA EFECTIVIDAD DE LA ACCIÓN DE MEJORA
+                {format === 'mejora' ? '6.0.- Evaluación de la efectividad de la acción de mejora'
+                  : format === 'preventiva' ? 'Evaluación de eficacia' : 'Efectividad y cierre de la no conformidad'}
               </h2>
               {action.section6?.result && (
                 <span className="font-bold text-xs bg-white px-2 py-0.5 rounded border border-slate-300 text-slate-900">
-                  Resultado: {action.section6.result}
+                  {action.section6.nonConformityClosed === undefined
+                    ? `Resultado: ${action.section6.result}`
+                    : `Efectiva: ${action.section6.result === 'Efectiva' ? 'SÍ' : 'NO'} · No conformidad cerrada: ${action.section6.nonConformityClosed ? 'SÍ' : 'NO'}`}
                 </span>
               )}
             </div>
@@ -879,19 +963,23 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
               {action.section6 ? (
                 <>
                   <p className="text-xs text-slate-800 leading-relaxed bg-slate-50 p-3 rounded-lg border border-slate-200 text-justify">
-                    {action.section6.description}
+                    {action.section6.description || 'Sin observaciones'}
                   </p>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-3 rounded-lg border border-slate-200">
+                  {action.section6.evidencesSummary && (
+                    <p className="text-xs text-slate-600"><strong>Evidencia:</strong> {action.section6.evidencesSummary}</p>
+                  )}
+
+                  {(action.section6.evaluatedIndicators || action.section6.obtainedValue) && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-3 rounded-lg border border-slate-200">
                     <div>
                       <span className="text-slate-500 font-medium">Indicadores Evaluados:</span>
                       <p className="font-semibold text-slate-800 mt-0.5">{action.section6.evaluatedIndicators}</p>
                     </div>
                     <div>
                       <span className="text-slate-500 font-medium">Valor Obtenido vs Esperado:</span>
-                      <p className="font-semibold text-emerald-800 mt-0.5">{action.section6.obtainedValue}</p>
+                      <p className="font-semibold text-emerald-800 mt-0.5">{[action.section6.obtainedValue, action.section6.expectedValue].filter(Boolean).join(' / ')}</p>
                     </div>
-                  </div>
+                  </div>}
 
                   {/* Verifier signature block */}
                   <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -926,7 +1014,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
                   {(action.section6.result === 'Parcialmente efectiva' || action.section6.result === 'No efectiva') && !isReadOnlyMode && canCreateComplementary && (
                     <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-between gap-4">
                       <div className="text-xs text-amber-900">
-                        El resultado de efectividad no fue total. Se recomienda aperturar una Acción de Mejora Complementaria vinculada.
+                        El resultado de efectividad no fue total. Se recomienda abrir una acción complementaria vinculada.
                       </div>
                       <button
                         onClick={handleCreateComplementaryAction}
@@ -938,39 +1026,20 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
                   )}
                 </>
               ) : (
-                <div className="p-6 text-center bg-slate-50 rounded-lg border border-slate-200 space-y-3">
+                !isReadOnlyMode && db.canRegisterEvaluation(action, currentUser) ? (
+                  <EvaluationForm
+                    format={format}
+                    currentUser={currentUser}
+                    onRegister={(section6) =>
+                      onUpdateAction({ ...action, status: 'en_evaluacion', section6 }, `Evaluación de efectividad registrada en ${action.folio}.`)}
+                  />
+                ) : (
                   <p className="text-xs text-slate-500">
-                    La evaluación de efectividad se completará tras la conclusión de las actividades de implementación.
+                    {format === 'correctiva'
+                      ? 'Se completa después de concluir la implementación y registrar al menos una evaluación y seguimiento.'
+                      : 'Se completa después de concluir la implementación.'}
                   </p>
-                  {!isReadOnlyMode && db.canRegisterEvaluation(action, currentUser) && (
-                    <button
-                      onClick={() => {
-                        const desc = prompt('Ingrese el informe de evaluación de efectividad:', 'La efectividad se evaluó verificando el cumplimiento de los indicadores y reducción del seguimiento manual.');
-                        if (desc) {
-                          const updated: ImprovementAction = {
-                            ...action,
-                            status: 'en_evaluacion',
-                            section6: {
-                              description: desc,
-                              result: 'Efectiva',
-                              evaluatedIndicators: 'Cumplimiento de objetivos',
-                              expectedValue: '100%',
-                              obtainedValue: '100% de efectividad comprobada',
-                              evidencesSummary: 'Reportes del sistema',
-                              evaluationDate: new Date().toLocaleDateString('es-EC'),
-                              verifierName: currentUser.name,
-                              complementaryActionRequired: false,
-                            },
-                          };
-                          onUpdateAction(updated, 'Evaluación de efectividad formulada.');
-                        }
-                      }}
-                      className="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs"
-                    >
-                      Registrar Evaluación de Efectividad
-                    </button>
-                  )}
-                </div>
+                )
               )}
             </div>
           </div>
@@ -985,7 +1054,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
             <div>
               <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <CheckSquare className="w-5 h-5 text-orange-600" />
-                <span>5.0.- Implementación de la Acción</span>
+                <span>{format === 'mejora' ? '5.0.- Implementación de la Acción' : 'Actividades'}</span>
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Gestión dinámica de actividades, responsables, semáforo de fechas y evidencias adjuntas.
@@ -1034,7 +1103,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
                     <th className="w-12 p-3 text-center font-bold">No.</th>
                     <th className="p-3 font-semibold">Actividad y Alcance</th>
                     <th className="w-40 p-3 font-semibold">Responsable</th>
-                    <th className="w-28 p-3 font-semibold text-center">Fin Plan</th>
+                    <th className="w-28 p-3 font-semibold text-center">Fecha compromiso</th>
                     <th className="w-24 p-3 font-semibold text-center">Avance</th>
                     <th className="w-28 p-3 font-semibold text-center">Estado</th>
                     <th className="w-24 p-3 text-right font-semibold">Acciones</th>
@@ -1108,7 +1177,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
                   {action.section5.activities.length === 0 && (
                     <tr>
                       <td colSpan={7} className="p-8 text-center text-slate-400 italic">
-                        No hay actividades registradas en la sección 5.0 aún.
+                        {isCorrectionOnly(action) ? 'No requiere acción correctiva: puede cerrarse sin actividades.' : 'No hay actividades registradas.'}
                       </td>
                     </tr>
                   )}
@@ -1118,13 +1187,13 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
           </div>
 
           {/* Close implementation button if 100% and not yet closed */}
-          {!isReadOnlyMode && action.status === 'en_implementacion' && action.section5.generalProgress === 100 && canManageActivities && (
+          {!isReadOnlyMode && db.canSignStage(action, 'implementacion_cierre', currentUser).allowed && (
             <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
               <div className="text-xs text-emerald-900">
-                <strong>Todas las actividades han alcanzado el 100% de avance.</strong> El responsable técnico puede firmar la conclusión de la implementación.
+                <strong>{action.section5.activities.length > 0 ? 'Todas las actividades están al 100%.' : 'Corrección inmediata implementada.'}</strong> Ya se puede firmar el cierre de la implementación.
               </div>
               <button
-                onClick={() => triggerSignature('implementacion_cierre', 'Conclusión de Implementación Técnica', 'Implementación Concluida', '100% de actividades culminadas satisfactoriamente.')}
+                onClick={() => triggerSignature('implementacion_cierre', 'Conclusión de Implementación Técnica', 'Implementación Concluida', action.section5.activities.length > 0 ? '100% de actividades concluidas.' : 'Corrección inmediata implementada.')}
                 className="px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <CheckCircle className="w-4 h-4" />
@@ -1267,18 +1336,24 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
         stageTitle={signStageTitle}
         decisionText={signDecisionText}
         summaryText={signSummaryText}
+        followUp={signFollowUp}
+        onSigned={() => {
+          setAuthorizes(null);
+          setAuthorizationReason('');
+        }}
       />
 
-      <ChangeRequestModal
-        isOpen={isChangeReqModalOpen}
+      {isChangeReqModalOpen && <ChangeRequestModal
+        isOpen
         onClose={() => setIsChangeReqModalOpen(false)}
         onSubmit={handleChangeRequestSubmit}
         currentUser={currentUser}
         action={action}
-      />
+      />}
 
-      <ActivityModal
-        isOpen={isActivityModalOpen}
+      {/* Se monta al abrirse: así toma los datos de la actividad elegida */}
+      {isActivityModalOpen && <ActivityModal
+        isOpen
         onClose={() => {
           setIsActivityModalOpen(false);
           setActivityToEdit(null);
@@ -1287,7 +1362,7 @@ export const ActionDetail: React.FC<ActionDetailProps> = ({
         currentUser={currentUser}
         activityToEdit={activityToEdit}
         nextConsecutive={action.section5.activities.length + 1}
-      />
+      />}
 
       <ShareActionModal
         isOpen={isShareModalOpen}
