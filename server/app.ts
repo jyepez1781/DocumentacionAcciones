@@ -3,6 +3,7 @@ import type { Pool } from 'mysql2/promise';
 import * as store from './store';
 import * as auth from './auth';
 import type { Session } from './auth';
+import type { Actor } from './audit';
 import { StoreError } from './errors';
 import { initialDataset } from './dataset';
 
@@ -14,7 +15,20 @@ export interface AppOptions {
   cookieSecure?: boolean;
   /** Cantidad de proxies de confianza delante del servidor. */
   trustProxy?: number;
+  /** Limita lo que la página puede cargar. Se omite en desarrollo, donde Vite usa código en línea. */
+  contentSecurityPolicy?: boolean;
 }
+
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "style-src 'self' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data:", // los códigos QR de las firmas
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
 
 const SESSION_COOKIE = 'sgad_session';
 
@@ -53,6 +67,19 @@ export function createApp(pool: Pool, options: AppOptions) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', options.trustProxy ?? 0);
+  app.use((_req, res, next) => {
+    res.set({
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    });
+    if (options.contentSecurityPolicy) res.set('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+    if (options.cookieSecure) res.set('Strict-Transport-Security', 'max-age=31536000');
+    next();
+  });
   const api = express.Router();
 
   api.use((req, res, next) => {
@@ -69,6 +96,7 @@ export function createApp(pool: Pool, options: AppOptions) {
     handler(req, res.locals.session).then((result) => res.json(result ?? { ok: true }), next);
   };
   const ip = (req: Request) => req.ip ?? '';
+  const actor = (req: Request, session: Session): Actor => ({ userId: session.userId, ip: ip(req) });
   const cookieOptions = (req: Request) => ({
     httpOnly: true, sameSite: 'strict' as const, path: '/', secure: options.cookieSecure || req.secure,
   });
@@ -76,7 +104,7 @@ export function createApp(pool: Pool, options: AppOptions) {
   // --- Sesión ---
   const smallBody = express.json({ limit: '10kb' });
   api.post('/auth/login', smallBody, (req, res, next) => {
-    auth.login(pool, req.body).then(({ token, session }) => {
+    auth.login(pool, req.body, ip(req)).then(({ token, session }) => {
       res.cookie(SESSION_COOKIE, token, { ...cookieOptions(req), maxAge: auth.SESSION_HOURS * 3_600_000 });
       res.json(auth.publicSession(session));
     }).catch(next);
@@ -97,11 +125,11 @@ export function createApp(pool: Pool, options: AppOptions) {
       res.json({ ok: true });
     }, next);
   });
-  api.put('/auth/credentials', smallBody, handle((req, session) => auth.changeCredentials(pool, session, req.body)));
+  api.put('/auth/credentials', smallBody, handle((req, session) => auth.changeCredentials(pool, session, req.body, ip(req))));
 
   api.use((_req, res, next) => next(res.locals.session.setupRequired
     ? new StoreError(403, 'Antes de continuar debe crear su contraseña y su PIN de firma.') : undefined));
-  api.use(express.json({ limit: '10mb' }));
+  api.use(express.json({ limit: '2mb' }));
 
   /** Exige al menos uno de los permisos. */
   const allow = (...permissionIds: string[]) => (_req: Request, res: Response, next: NextFunction) => {
@@ -124,7 +152,7 @@ export function createApp(pool: Pool, options: AppOptions) {
   }));
   api.post('/actions/:id/signatures', handle(async (req, session) => {
     const { pin, baseVersion, stage, comment, decision, justification, followUp } = req.body ?? {};
-    await auth.verifyPin(pool, session.userId, pin);
+    await auth.verifyPin(pool, session.userId, pin, ip(req));
     return store.signAction(
       pool, req.params.id, baseVersion ?? null, session.userId, { stage, comment, decision, justification, followUp }, ip(req));
   }));
@@ -137,31 +165,39 @@ export function createApp(pool: Pool, options: AppOptions) {
   }));
 
   // --- Configuración ---
-  api.put('/folio-config', catalogs, handle(async (req) => {
+  api.put('/folio-config', catalogs, handle(async (req, session) => {
     if (!req.body?.areaSequences) throw new StoreError(400, 'La configuración de folios está incompleta.');
-    await store.saveFolioConfig(pool, req.body);
+    await store.saveFolioConfig(pool, req.body, actor(req, session));
   }));
-  api.put('/folio-config/areas/:code', catalogs, handle(async (req) => {
+  api.put('/folio-config/areas/:code', catalogs, handle(async (req, session) => {
     if (!Number.isFinite(req.body?.sequence)) throw new StoreError(400, 'El secuencial no es válido.');
-    await store.setAreaSequence(pool, req.params.code, req.body.sequence);
+    await store.setAreaSequence(pool, req.params.code, req.body.sequence, actor(req, session));
   }));
-  api.put('/document-info', catalogs, handle(async (req) => { await store.saveDocumentInfo(pool, req.body ?? {}); }));
-  api.put('/action-types/:id', catalogs, handle(async (req) => { await store.saveActionType(pool, bodyWithId(req)); }));
-  api.put('/areas/:id', catalogs, handle(async (req) => { await store.saveArea(pool, bodyWithId(req)); }));
+  api.put('/document-info', catalogs, handle(async (req, session) => {
+    await store.saveDocumentInfo(pool, req.body ?? {}, actor(req, session));
+  }));
+  api.put('/action-types/:id', catalogs, handle(async (req, session) => {
+    await store.saveActionType(pool, bodyWithId(req), actor(req, session));
+  }));
+  api.put('/areas/:id', catalogs, handle(async (req, session) => {
+    await store.saveArea(pool, bodyWithId(req), actor(req, session));
+  }));
   const catalogTables = { processes: 'processes', sites: 'sites', 'benefit-types': 'benefit_types' } as const;
   for (const [path, table] of Object.entries(catalogTables)) {
-    api.put(`/${path}/:id`, catalogs, handle(async (req) => { await store.saveCatalogItem(pool, table, bodyWithId(req)); }));
+    api.put(`/${path}/:id`, catalogs, handle(async (req, session) => {
+      await store.saveCatalogItem(pool, table, bodyWithId(req), actor(req, session));
+    }));
   }
 
   // --- Usuarios y roles ---
   api.put('/users/:id', administration, handle((req, session) =>
-    store.saveUser(pool, bodyWithId(req), session.userId, ip(req))));
+    store.saveUser(pool, bodyWithId(req), actor(req, session))));
   api.post('/users/:id/password-reset', administration, handle((req, session) =>
-    store.resetPassword(pool, req.params.id, session.userId, ip(req))));
+    store.resetPassword(pool, req.params.id, actor(req, session))));
   api.delete('/users/:id', administration, handle((req, session) =>
-    store.deleteUser(pool, req.params.id, session.userId, ip(req))));
+    store.deleteUser(pool, req.params.id, actor(req, session))));
   api.put('/roles/:id', administration, handle((req, session) =>
-    store.saveRole(pool, bodyWithId(req), session.userId, ip(req))));
+    store.saveRole(pool, bodyWithId(req), actor(req, session))));
 
   // --- Notificaciones ---
   api.post('/notifications', handle((req, session) => store.addNotification(pool, req.body ?? {}, session.userId)));

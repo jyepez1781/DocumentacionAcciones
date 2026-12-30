@@ -1,6 +1,7 @@
 import type {
   ActionObserver,
   CatalogItem,
+  ChangeRequest,
   ElectronicSignature,
   ImprovementAction,
   RoleId,
@@ -96,7 +97,7 @@ export abstract class AccessPolicy {
         const gc = areas.find((a) => a.code === 'GC');
         if (gc) return { code: 'GC', name: gc.name };
       }
-      if (normDept.includes('sistema') || normDept.includes('ti')) {
+      if (normDept.includes('sistema') || normDept.split(/\s+/).includes('ti')) {
         const si = areas.find((a) => a.code === 'SI');
         if (si) return { code: 'SI', name: si.name };
       }
@@ -145,30 +146,17 @@ export abstract class AccessPolicy {
     if (action.section1.signature?.userId === user.id) return true;
     // El nombre solo identifica al proponente en registros antiguos, sin identificador.
     if (action.createdByUserId) return action.createdByUserId === user.id;
-    const normProp = this.normalizeText(action.section1.proponentName);
-    const normUser = this.normalizeText(user.name);
-    if (!normProp || !normUser) return false;
-    if (normProp === normUser || normUser.includes(normProp) || normProp.includes(normUser)) {
-      return true;
-    }
-    const propTokens = normProp.split(/\s+/).filter(Boolean);
-    const userTokens = normUser.split(/\s+/).filter(Boolean);
-    return (
-      propTokens.length >= 2 &&
-      propTokens.every((t) => userTokens.includes(t))
-    );
+    return this.matchesUserName(action.section1.proponentName, user);
   }
 
+  /** Compara por palabras completas: "Ana" no coincide con "Mariana". Un nombre de una sola palabra debe ser idéntico. */
   private matchesUserName(targetName: string | undefined, user: User): boolean {
-    const normTarget = this.normalizeText(targetName);
-    const normUser = this.normalizeText(user.name);
-    if (!normTarget || !normUser) return false;
-    if (normTarget === normUser || normUser.includes(normTarget) || normTarget.includes(normUser)) {
-      return true;
-    }
-    const tokens = normTarget.split(/\s+/).filter(Boolean);
-    const userTokens = normUser.split(/\s+/).filter(Boolean);
-    return tokens.length >= 2 && tokens.every((t) => userTokens.includes(t));
+    const target = this.normalizeText(targetName).split(/\s+/).filter(Boolean);
+    const own = this.normalizeText(user.name).split(/\s+/).filter(Boolean);
+    if (target.length === 0 || own.length === 0) return false;
+    if (target.join(' ') === own.join(' ')) return true;
+    const [short, long] = target.length <= own.length ? [target, own] : [own, target];
+    return short.length >= 2 && short.every((word) => long.includes(word));
   }
 
   public getActionRelationForUser(action: ImprovementAction, user: User): {
@@ -202,13 +190,13 @@ export abstract class AccessPolicy {
     if (
       action.status === 'pendiente_autorizacion' &&
       !action.section4.signature &&
-      (this.matchesUserName(action.section4.authorizerName, user) || user.roles.includes('authorizer'))
+      (this.matchesUserName(action.section4.authorizerName, user) || this.hasActiveRole(user, 'authorizer'))
     ) {
       pendingStagesSet.add('autorizacion');
     }
     if (
       action.status === 'enviado_revision' &&
-      user.roles.includes('reviewer') &&
+      this.hasActiveRole(user, 'reviewer') &&
       sigRequests.some((r) => r.stage === 'revision' && r.userId === user.id && r.status === 'pendiente')
     ) {
       pendingStagesSet.add('revision');
@@ -216,7 +204,7 @@ export abstract class AccessPolicy {
     if (
       action.status === 'en_implementacion' &&
       !action.section5.implementationSignature &&
-      user.roles.includes('developer') &&
+      this.hasActiveRole(user, 'developer') &&
       (sigRequests.some((r) => r.stage === 'implementacion_cierre' && r.userId === user.id && r.status === 'pendiente') ||
         action.section5.activities.some(
           (act) =>
@@ -312,10 +300,17 @@ export abstract class AccessPolicy {
       autorizacion: 'autorizar_directivo',
       implementacion_cierre: 'gestionar_actividades',
       evaluacion_efectividad: 'verificar_efectividad',
+      // Basta con que pueda ver acciones: firma como responsable del área, no como proponente.
+      auditado: 'ver_acciones',
       seguimiento_1: 'verificar_efectividad',
       seguimiento_2: 'verificar_efectividad',
     };
-    return user.isActive && this.hasPermission(user, required[stage] ?? 'ver_acciones');
+    const permission = required[stage];
+    return user.isActive && (permission ? this.hasPermission(user, permission) : this.canSignProposals(user));
+  }
+
+  private canSignProposals(user: User): boolean {
+    return this.hasPermission(user, 'crear_acciones') || this.hasPermission(user, 'firmar_electronica');
   }
 
   private countPendingActivities(action: ImprovementAction): number {
@@ -368,6 +363,11 @@ export abstract class AccessPolicy {
 
   public canApproveChanges(action: ImprovementAction, user: User): boolean {
     return this.canActOn(action, user, 'aprobar_cambios');
+  }
+
+  /** Quien pide un cambio no lo resuelve, salvo un administrador. */
+  public canResolveChangeRequest(request: ChangeRequest, user: User): boolean {
+    return request.requesterId !== user.id || this.hasActiveRole(user, 'admin');
   }
 
   public canCreateComplementary(action: ImprovementAction, user: User): boolean {
@@ -434,7 +434,7 @@ export abstract class AccessPolicy {
     // Stage-specific permission & segregation of duties checks
     switch (stage) {
       case 'propuesta': {
-        if (!this.hasPermission(user, 'crear_acciones') && !this.hasPermission(user, 'firmar_electronica') && !hasExplicitSigReq) {
+        if (!this.canSignProposals(user)) {
           return { allowed: false, reason: 'Su rol no tiene permiso para firmar la propuesta.' };
         }
         if (action.status === 'cerrada' || action.status === 'cancelada') {

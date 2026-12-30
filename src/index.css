@@ -19,6 +19,16 @@
     size: letter portrait;
     margin: 10mm;
   }
+
+  /* La bitácora se imprime horizontal, como la hoja original. */
+  @page apaisada {
+    size: letter landscape;
+    margin: 10mm;
+  }
+
+  .hoja-apaisada {
+    page: apaisada;
+  }
   
   body {
     background-color: #ffffff !important;

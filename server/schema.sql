@@ -62,6 +62,15 @@ CREATE TABLE IF NOT EXISTS sessions (
   CONSTRAINT fk_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Intentos de contraseña y de PIN, para que el bloqueo no se pierda al reiniciar el servidor.
+-- key_hash es el SHA-256 de la cuenta o la dirección de red.
+CREATE TABLE IF NOT EXISTS auth_attempts (
+  key_hash CHAR(64) NOT NULL PRIMARY KEY,
+  attempts INT NOT NULL,
+  reset_at DATETIME(3) NOT NULL,
+  KEY ix_auth_attempts_reset (reset_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ---------- Catálogos ----------
 CREATE TABLE IF NOT EXISTS processes (
   seq BIGINT NOT NULL AUTO_INCREMENT UNIQUE,

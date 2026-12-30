@@ -16,6 +16,9 @@ import {
   Layers
 } from 'lucide-react';
 
+/** Un texto que empieza con estos signos se ejecutaría como fórmula al abrir el archivo en Excel. */
+const csvCell = (value: string) => `"${(/^\s*[=+\-@]/.test(value) ? `'${value}` : value).replace(/"/g, '""')}"`;
+
 interface AdvancedSearchProps {
   actions: ImprovementAction[];
   currentUser: User;
@@ -132,24 +135,26 @@ export const AdvancedSearch: React.FC<AdvancedSearchProps> = ({
   const handleExportCSV = () => {
     const headers = ['Tipo', 'Folio', 'Titulo', 'Proceso', 'Estado', 'Proponente', 'Autorizador', 'Fecha', 'Efectividad'];
     const rows = results.map((r) => [
-      `"${db.getActionTypeMeta(r).name}"`,
-      `"${r.folio}"`,
-      `"${r.title.replace(/"/g, '""')}"`,
-      `"${r.process}"`,
-      `"${r.status}"`,
-      `"${r.section1.proponentName}"`,
-      `"${r.section4.authorizerName}"`,
-      `"${r.section1.date}"`,
-      `"${r.section6?.result || 'N/A'}"`,
-    ]);
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+      db.getActionTypeMeta(r).name,
+      r.folio,
+      r.title,
+      r.process,
+      r.status,
+      r.section1.proponentName,
+      r.section4.authorizerName,
+      r.section1.date,
+      r.section6?.result || 'N/A',
+    ].map((value) => csvCell(String(value ?? ''))));
+    // La marca inicial permite que Excel reconozca las tildes.
+    const csv = '\uFEFF' + [headers, ...rows].map((row) => row.join(',')).join('\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `acciones_mejora_export_${today}.csv`);
+    link.href = url;
+    link.download = `acciones_mejora_export_${today}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (

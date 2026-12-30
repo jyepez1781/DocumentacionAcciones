@@ -60,7 +60,13 @@ En producción: `npm run build` y luego `npm start`.
   firma a alguien le da acceso a la acción, pero no ese permiso.
 - **Contraseña olvidada:** un administrador genera una temporal en Configuración > Usuarios. Si nadie puede
   entrar, ejecute `npm run db:password -- correo@empresa.com` en el servidor.
-- Tras 8 contraseñas o 5 PIN incorrectos hay que esperar 15 minutos.
+- Tras 8 contraseñas o 5 PIN incorrectos hay que esperar 15 minutos, aunque se reinicie el servidor. Generar una
+  contraseña temporal levanta el bloqueo de ingreso.
+- Las contraseñas temporales vencen a los 7 días.
+- La propuesta debe estar firmada para que el revisor pueda aprobarla. Quien solicita un cambio no puede aprobarlo,
+  salvo un administrador.
+- La pista de auditoría registra también los ingresos, los bloqueos, los cambios de contraseña o PIN y los cambios de
+  configuración.
 
 Si ya tenía la base creada, ejecute de nuevo `npm run db:migrate`: agrega las tablas de cuentas y **elimina los
 PIN anteriores**, que se guardaban legibles.
@@ -117,6 +123,7 @@ existente antes de importar.
 
 ## Limitaciones conocidas
 
-- El bloqueo por intentos fallidos se guarda en memoria y se reinicia con el servidor.
+- Un administrador puede generar una contraseña temporal de otra persona y, con ella, cambiarle el PIN y firmar en
+  su nombre. No se puede impedir sin otro medio de verificación, pero cada paso queda en la auditoría.
+- La auditoría está protegida dentro de la aplicación, no frente a quien tenga acceso directo a MySQL.
 - Los adjuntos guardan solo su nombre y tamaño, no el archivo.
-- Una notificación dirigida a todos se marca como leída para todos a la vez.

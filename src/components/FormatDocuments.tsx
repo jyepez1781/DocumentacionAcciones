@@ -247,8 +247,7 @@ export const PreventiveLog: React.FC = () => {
   const blankRows = Math.max(0, Math.floor((30 - lines) / 2));
   const cell = 'border border-slate-900 px-1.5 py-1 align-top';
   return (
-    <div className="bg-white p-6 shadow-lg border border-slate-300 print:shadow-none print:border-none print:p-0 text-[10px] leading-snug text-slate-900 font-[Arial,sans-serif] overflow-x-auto print:overflow-visible">
-      <style>{'@media print { @page { size: letter landscape; margin: 10mm; } }'}</style>
+    <div className="hoja-apaisada bg-white p-6 shadow-lg border border-slate-300 print:shadow-none print:border-none print:p-0 text-[10px] leading-snug text-slate-900 font-[Arial,sans-serif] overflow-x-auto print:overflow-visible">
       <label className="flex items-center gap-2 mb-4 text-xs font-semibold print:hidden">
         Año
         <select value={year} onChange={(e) => setYear(e.target.value)} className="px-2 py-1 border border-slate-300 rounded bg-white">

@@ -1,6 +1,6 @@
 import type { PoolConnection } from 'mysql2/promise';
 import type { ActivityAttachment, ElectronicSignature, ImprovementAction } from '../src/types';
-import { Row, insertRows, run, selectRows } from './database';
+import { Row, insertRows, run, selectRows, updateRow } from './database';
 
 // --- Conversión de valores ---
 const toDate = (value: string): Date => {
@@ -280,7 +280,9 @@ export async function insertAction(conn: PoolConnection, action: ImprovementActi
 
 /** La fila principal debe estar bloqueada (FOR UPDATE) por quien llama. */
 export async function updateAction(conn: PoolConnection, action: ImprovementAction): Promise<void> {
-  await run(conn, 'UPDATE actions SET ?, row_version = row_version + 1 WHERE id = ?', [toActionRow(action), action.id]);
+  const { id, ...row } = toActionRow(action);
+  await updateRow(conn, 'actions', row, id);
+  await run(conn, 'UPDATE actions SET row_version = row_version + 1 WHERE id = ?', [id]);
   for (const table of CHILD_TABLES) {
     await run(conn, 'DELETE FROM ?? WHERE action_id = ?', [table, action.id]);
   }
